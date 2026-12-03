@@ -61,7 +61,7 @@ In a terminal where the `orca` CLI is available:
 orca plugin install xclas721/orca-java-plugin
 ```
 
-Orca lists what the plugin needs (it runs a worker that starts the language server) and prints the same command with `--approve <fingerprint>`; run that to install. Without a version Orca installs the newest release; to pin one, add it, for example `xclas721/orca-java-plugin@v0.1.4`. Update with `orca plugin update`.
+Orca lists what the plugin needs (it runs a worker that starts the language server) and prints the same command with `--approve <fingerprint>`; run that to install. Without a version Orca installs the newest release; to pin one, add it, for example `xclas721/orca-java-plugin@v0.1.5`. Update with `orca plugin update`.
 
 Requirements: Orca 1.4.280 or newer; Windows, macOS or Linux (glibc) on x64 or arm64. The MCP tools need `node` on your `PATH`.
 
@@ -153,7 +153,7 @@ How it works, every setting and the test suites are described (in Traditional Ch
 orca plugin install xclas721/orca-java-plugin
 ```
 
-Orca 會列出插件需要的權限（它會執行 worker 來啟動語言伺服器），並印出加上 `--approve <fingerprint>` 的同一個指令，執行那行就會安裝。沒指定版本時裝最新版；要固定版本就加上去，例如 `xclas721/orca-java-plugin@v0.1.4`。更新用 `orca plugin update`。
+Orca 會列出插件需要的權限（它會執行 worker 來啟動語言伺服器），並印出加上 `--approve <fingerprint>` 的同一個指令，執行那行就會安裝。沒指定版本時裝最新版；要固定版本就加上去，例如 `xclas721/orca-java-plugin@v0.1.5`。更新用 `orca plugin update`。
 
 需求：Orca 1.4.280 以上；Windows、macOS、Linux（glibc），x64 或 arm64。MCP 工具需要 PATH 上有 `node`。
 

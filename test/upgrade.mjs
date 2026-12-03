@@ -582,8 +582,10 @@ try {
     const summary = greeterTest.run?.tests?.summary
     check(summary?.total === 3 && summary.passed === 2 && summary.skipped === 1 && summary.failed === 0, 'Test: 2 passed, 1 skipped', JSON.stringify(summary ?? null) + greeterTest.output.slice(-300))
     const one = testClass.children.find((c) => c.label.startsWith('greetsByNameAndAge'))
+    // The earlier session stays "ended" until the new one replaces it: wait for a new session id.
+    const earlier = sessionOf(greeterTest)?.id
     const single = await run(greeterTest, 'test', { debug: false, items: [one] })
-    await until(() => single.ok && sessionOf(greeterTest)?.state === 'ended' && !greeterTest.run.tests.summary.running)
+    await until(() => single.ok && sessionOf(greeterTest)?.id !== earlier && sessionOf(greeterTest)?.state === 'ended' && greeterTest.run?.tests && !greeterTest.run.tests.summary.running)
     check(greeterTest.run?.tests?.summary?.total === 1 && greeterTest.run.tests.summary.passed === 1, 'Test: a single method runs alone', JSON.stringify(greeterTest.run?.tests?.summary ?? single.reason))
   }
   // Coverage: GreeterTest runs Greeter, so Greeter.java has covered lines; the figure counts main sources only.
@@ -890,8 +892,9 @@ try {
     const projects = (await run(app, 'projects')).items ?? []
     check(projects.length === 1, 'Test: the project is found as one test root', JSON.stringify(projects.map((p) => p.label ?? p.fullName)))
     if (projects.length) {
+      const earlier = sessionOf(app)?.id
       const all = await run(app, 'test', { debug: false, items: projects })
-      await until(() => all.ok && sessionOf(app)?.state === 'ended' && app.run?.tests && !app.run.tests.summary.running, 120_000)
+      await until(() => all.ok && sessionOf(app)?.id !== earlier && sessionOf(app)?.state === 'ended' && app.run?.tests && !app.run.tests.summary.running, 120_000)
       const summary = app.run?.tests?.summary
       check(all.ok && summary?.total === 6 && summary.passed === 4 && summary.failed === 1 && summary.skipped === 1, 'Test: running the whole project runs every class', JSON.stringify(summary ?? all.reason ?? null))
     }

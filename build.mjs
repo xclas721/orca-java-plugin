@@ -3,8 +3,30 @@
 import * as esbuild from 'esbuild'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import wawoff2 from 'wawoff2'
 
 const watch = process.argv.includes('--watch')
+
+/**
+ * Monaco's icon font ships as TTF; the plugin catalog accepts web fonts (WOFF/WOFF2) only,
+ * so codicon.css is rewritten to load a WOFF2 made from that TTF at build time.
+ */
+const woff2Codicons = {
+  name: 'codicon-woff2',
+  setup(build) {
+    build.onLoad({ filter: /[\\/]codicon[\\/]codicon\.css$/ }, (args) => {
+      const css = readFileSync(args.path, 'utf8')
+      const rewritten = css.replace('url(./codicon.ttf) format("truetype")', 'url(./codicon.woff2) format("woff2")')
+      if (rewritten === css) throw new Error('codicon.css no longer loads ./codicon.ttf: update woff2Codicons in build.mjs')
+      return { contents: rewritten, loader: 'css', resolveDir: path.dirname(args.path) }
+    })
+    build.onResolve({ filter: /^\.\/codicon\.woff2$/ }, (args) => ({ path: path.join(args.resolveDir, 'codicon.woff2'), namespace: 'codicon-woff2' }))
+    build.onLoad({ filter: /.*/, namespace: 'codicon-woff2' }, async (args) => ({
+      contents: await wawoff2.compress(readFileSync(args.path.replace(/\.woff2$/, '.ttf'))),
+      loader: 'file',
+    }))
+  },
+}
 const monaco = path.resolve('node_modules/monaco-editor/esm/vs')
 const monacoLsp = path.resolve('node_modules/monaco-editor/esm/external/monaco-lsp-client/out')
 
@@ -23,7 +45,7 @@ const builds = [
     format: 'esm',
     target: 'es2022',
     alias: { '@monaco': monaco, '@monaco-lsp': monacoLsp },
-    loader: { '.ttf': 'file' },
+    plugins: [woff2Codicons],
     assetNames: 'assets/[name]-[hash]',
   },
   {
