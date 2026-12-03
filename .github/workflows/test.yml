@@ -50,4 +50,5 @@ jobs:
       - name: Upgrade check (the built plugin against real JDT LS)
         run: npm run test:upgrade
       - name: The committed dist/ is what the sources build
-        run: git diff --exit-code -- dist || (echo "dist/ differs from a fresh build: rebuild and commit it" && exit 1)
+        run: |
+          git diff --exit-code -- dist || (echo "dist/ differs from a fresh build: rebuild and commit it" && exit 1)
