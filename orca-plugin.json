@@ -1,0 +1,359 @@
+{
+  "manifestVersion": 2,
+  "id": "brewhale",
+  "publisher": "xclas721",
+  "name": "Brewhale — Java for Orca",
+  "version": "0.1.0",
+  "description": "Java in Orca on Eclipse JDT LS: completion, diagnostics, navigation, refactoring, run, debug and tests, with Maven, Gradle and Lombok. Coding agents can ask the same language server through a command and MCP tools.",
+  "author": {
+    "name": "xclas721",
+    "url": "https://github.com/xclas721"
+  },
+  "repository": "https://github.com/xclas721/orca-java-plugin",
+  "license": "FSL-1.1-MIT",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Brewhale: a whale carrying a coffee bean, with the words Java for Orca"
+  },
+  "screenshots": [
+    {
+      "path": "assets/store/completion.png",
+      "alt": "The Java editor showing completion for a Lombok class, with parameter name hints and Run and Debug links above main",
+      "caption": "Completion, Lombok included"
+    },
+    {
+      "path": "assets/store/debug.png",
+      "alt": "A program paused at a breakpoint, with the call stack and the variables of the current frame",
+      "caption": "Debugging"
+    },
+    {
+      "path": "assets/store/tests.png",
+      "alt": "JUnit results: one test passed, one failed with expected and actual values, one skipped",
+      "caption": "Tests"
+    }
+  ],
+  "engines": {
+    "orca": ">=1.4.280"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "dist/worker.mjs",
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "terminal:send"
+    }
+  ],
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "java",
+        "title": "Java (JDT LS)",
+        "extensions": [
+          ".java"
+        ],
+        "entry": "dist/editor.html",
+        "priority": "default",
+        "frame": "isolated"
+      }
+    ],
+    "settings": [
+      {
+        "key": "language",
+        "title": "Display language",
+        "description": "The language of this plugin's menus, panels and messages. auto follows Orca's language: Traditional Chinese for Chinese, English otherwise. Applies to tabs opened afterwards. Diagnostics and quick fixes come from the language server and stay in English.",
+        "type": "string",
+        "enum": [
+          "auto",
+          "en",
+          "zh-TW"
+        ],
+        "default": "auto"
+      },
+      {
+        "key": "autoDownload",
+        "title": "Download JDT LS automatically",
+        "description": "Download the pinned Eclipse JDT LS, a Java runtime to run it (Eclipse JustJ, a full OpenJDK runtime) and Lombok on first use, each checked against a SHA-256 checksum. Turn off for offline machines and set the paths below.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "downloadProxy",
+        "title": "Download proxy",
+        "description": "Proxy for those downloads, e.g. http://proxy.example.com:8080 (user:password@ allowed). Empty: HTTPS_PROXY, or the system proxy on Windows. \"direct\" to bypass any proxy.",
+        "type": "string",
+        "default": "",
+        "placeholder": "http://proxy:8080"
+      },
+      {
+        "key": "projectJavaHome",
+        "title": "Default project JDK",
+        "description": "JDK for projects that do not say which Java they target, and the one marked default. Empty: JAVA_HOME.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "javaRuntimes",
+        "title": "More project JDKs",
+        "description": "Other JDK folders, one per line. A Maven or Gradle project compiles against the one matching its Java version (release / source level). Listed ones win over found ones.",
+        "type": "string",
+        "multiline": true,
+        "default": "",
+        "placeholder": "C:\\Program Files\\Java\\jdk-17"
+      },
+      {
+        "key": "detectJdks",
+        "title": "Find installed JDKs",
+        "description": "Also use JDKs found on this machine (JAVA_HOME, Program Files, ~/.jdks, SDKMAN, asdf, mise, Gradle toolchains, /usr/lib/jvm, /Library/Java…).",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "lombokJar",
+        "title": "Lombok jar",
+        "description": "Empty: the Lombok version the project declares (from the local Maven or Gradle cache) when this JDT LS supports it, else the bundled one. A jar path to force one, or \"off\".",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "projectSettings",
+        "title": "Use the project's .vscode/settings.json",
+        "description": "Apply the java.* settings a project shares in .vscode/settings.json (formatter profile, import order, null analysis…), as VS Code does. Settings that name programs or folders on this machine (JDKs, Gradle home, JVM arguments) are never taken from a project.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "formatterUrl",
+        "title": "Formatter settings file",
+        "description": "Eclipse formatter profile (XML), as a path relative to the project, an absolute path or a URL. Sets java.format.settings.url.",
+        "type": "string",
+        "default": "",
+        "placeholder": "eclipse-formatter.xml"
+      },
+      {
+        "key": "formatterProfile",
+        "title": "Formatter profile name",
+        "description": "Which profile in that file to use, when it holds several. Sets java.format.settings.profile.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "formatOnSave",
+        "title": "Format on save",
+        "description": "Format a Java file with the formatter settings above when you save it (Ctrl+S). A project's .vscode/settings.json \"editor.formatOnSave\" (or under \"[java]\") wins over this, so a team setting in the repository applies.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "formatOnSaveMode",
+        "title": "Format on save: what to format",
+        "description": "file formats the whole file. modifications formats only the lines changed since git's last commit (nothing outside a git repository); modificationsIfAvailable does the same but formats the whole file when git cannot tell. A project's .vscode/settings.json \"editor.formatOnSaveMode\" wins over this.",
+        "type": "string",
+        "enum": [
+          "file",
+          "modifications",
+          "modificationsIfAvailable"
+        ],
+        "default": "file"
+      },
+      {
+        "key": "organizeImportsOnSave",
+        "title": "Organize imports on save",
+        "description": "Remove unused imports and add the missing unambiguous ones when you save a Java file. Same as java.saveActions.organizeImports; a project can also turn it on, and java.cleanup.actionsOnSave clean-ups run on save too.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "nullAnalysis",
+        "title": "Null analysis",
+        "description": "Report possible null pointer problems using @NonNull / @Nullable annotations (javax, jakarta, JSpecify, Spring, Eclipse) found on the project classpath.",
+        "type": "string",
+        "enum": [
+          "disabled",
+          "automatic"
+        ],
+        "default": "disabled"
+      },
+      {
+        "key": "referencesCodeLens",
+        "title": "Code Lens: references",
+        "description": "Show the number of references above each class and method; click to list them.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "implementationsCodeLens",
+        "title": "Code Lens: implementations",
+        "description": "Show the number of implementations above interfaces and abstract classes (types), their methods (methods), or both (all).",
+        "type": "string",
+        "enum": [
+          "none",
+          "types",
+          "methods",
+          "all"
+        ],
+        "default": "none"
+      },
+      {
+        "key": "inlayParameterNames",
+        "title": "Inlay hints: parameter names",
+        "description": "Show parameter names at call sites: for literal arguments only, for all arguments, or never.",
+        "type": "string",
+        "enum": [
+          "none",
+          "literals",
+          "all"
+        ],
+        "default": "literals"
+      },
+      {
+        "key": "downloadSources",
+        "title": "Download library sources",
+        "description": "Download the source jars of Maven and Gradle dependencies while importing, instead of on first use.",
+        "type": "boolean",
+        "default": false
+      },
+      {
+        "key": "importExclusions",
+        "title": "Folders to skip when importing",
+        "description": "Glob patterns, one per line, for folders that should not be imported as projects (added to node_modules, .metadata, archetype-resources).",
+        "type": "string",
+        "multiline": true,
+        "default": "",
+        "placeholder": "**/examples/**"
+      },
+      {
+        "key": "mavenUserSettings",
+        "title": "Maven settings.xml",
+        "description": "Path to the Maven user settings to import projects with. Empty: ~/.m2/settings.xml.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "advancedSettings",
+        "title": "Advanced Java settings (JSON)",
+        "description": "Any other java.* setting that JDT LS reads, as JSON, e.g. {\"java.completion.importOrder\": [\"java\", \"javax\", \"com\"], \"java.codeGeneration.useBlocks\": true}. Applied over the settings above.",
+        "type": "string",
+        "multiline": true,
+        "default": "",
+        "placeholder": "{ \"java.codeGeneration.useBlocks\": true }"
+      },
+      {
+        "key": "launchMode",
+        "title": "Language server mode",
+        "description": "Standard imports the project (Maven, Gradle) and gives every feature. LightWeight starts only the syntax server: it is ready in seconds and uses little memory, with outline, syntax errors and navigation inside the sources and the JDK, but no type errors, refactoring, run, debug or tests.",
+        "type": "string",
+        "enum": [
+          "Standard",
+          "LightWeight"
+        ],
+        "default": "Standard"
+      },
+      {
+        "key": "hotCodeReplace",
+        "title": "Hot code replace",
+        "description": "While a program runs under Debug, saved changes to method bodies are loaded into it without restarting. auto applies them after every build (each save, or an agent's edit); manual only when you choose Apply Code Changes in the Run menu; never turns it off. Adding or removing methods or fields needs a restart.",
+        "type": "string",
+        "enum": [
+          "auto",
+          "manual",
+          "never"
+        ],
+        "default": "auto"
+      },
+      {
+        "key": "agentDiagnostics",
+        "title": "Tell agents about compile errors",
+        "description": "When an agent in an Orca terminal (Claude Code) edits Java files and leaves new compile errors, its next tool call is stopped once and the agent is shown the errors, with file, line and source line; making the call again goes ahead. Only errors the edit added count, in any file of the project. Works while the project has a Java tab open (its language server runs then).",
+        "type": "string",
+        "enum": [
+          "tell",
+          "off"
+        ],
+        "default": "tell"
+      },
+      {
+        "key": "maxHeap",
+        "title": "Language server max heap",
+        "description": "JVM -Xmx for each JDT LS process, e.g. 2G or 1536m.",
+        "type": "string",
+        "default": "2G"
+      },
+      {
+        "key": "vmArgs",
+        "title": "Language server JVM arguments",
+        "description": "Extra JVM arguments for JDT LS, e.g. -XX:+UseG1GC -Dhttp.proxyHost=proxy. Changing them restarts the language server.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "jdtlsHome",
+        "title": "JDT LS folder",
+        "description": "Use this Eclipse JDT LS install instead of the downloaded one.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "serverJavaHome",
+        "title": "Java for the language server",
+        "description": "Java 21 or newer, used only to run JDT LS (not to compile your code). Empty: the downloaded runtime.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "agentQueries",
+        "title": "Let agents ask the language server",
+        "description": "Serve definitions, references, callers, problems and outlines to the orca-java command that agents in Orca terminals can run (only on this machine, 127.0.0.1, with a token only you can read). Java: Copy Agent Instructions puts how to use it on the clipboard.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "trace",
+        "title": "Log language server traffic",
+        "description": "Write every request and response summary to the plugin log (orca plugin logs). For bug reports; slows the editor down.",
+        "type": "boolean",
+        "default": false
+      }
+    ],
+    "commands": [
+      {
+        "id": "restartServers",
+        "title": "Java: Restart Language Servers"
+      },
+      {
+        "id": "runtimeInfo",
+        "title": "Java: Show Runtime Info"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.tool.before"
+      },
+      {
+        "event": "agent.tool.after"
+      },
+      {
+        "event": "editor.save.before"
+      }
+    ],
+    "mcpServers": [
+      {
+        "name": "java",
+        "command": "node",
+        "args": [
+          "-e",
+          "const p=require('path'),o=require('os'),u=require('url'),f=require('fs'),e=process.env;const d=e.ORCA_JAVA_AGENT_DIR||p.join(process.platform==='win32'?(e.LOCALAPPDATA||p.join(o.homedir(),'AppData','Local')):process.platform==='darwin'?p.join(o.homedir(),'Library','Caches'):(e.XDG_CACHE_HOME||p.join(o.homedir(),'.cache')),'orca-java','agent');const s=p.join(d,'mcp.mjs');if(!f.existsSync(s)){console.error('orca-java: open a Java file in Orca once so the Java plugin can set up its tools');process.exit(1)}import(u.pathToFileURL(s).href)"
+        ]
+      }
+    ]
+  }
+}

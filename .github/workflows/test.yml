@@ -1,0 +1,53 @@
+# The full check of a release, on Windows, Linux and macOS: typecheck, unit tests, and the upgrade
+# check, which downloads the pinned JDT LS, Java runtime, Lombok, java-debug and java-test (checked
+# against their SHA-256) and runs the built plugin against test/fixtures/sample-maven.
+# Copied into the public repository by the private repository's publish workflow.
+name: test
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Downloaded components
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/orca-java/runtime
+            ~/Library/Caches/orca-java/runtime
+            ~/AppData/Local/orca-java/runtime
+          key: orca-java-runtime-${{ runner.os }}-${{ hashFiles('src/worker/components.ts') }}
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Upgrade check (the built plugin against real JDT LS)
+        run: npm run test:upgrade
+      - name: The committed dist/ is what the sources build
+        run: git diff --exit-code -- dist || (echo "dist/ differs from a fresh build: rebuild and commit it" && exit 1)

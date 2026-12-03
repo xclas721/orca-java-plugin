@@ -1,0 +1,24 @@
+{
+  "name": "brewhale",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Java editing in Orca backed by Eclipse JDT LS.",
+  "license": "FSL-1.1-MIT",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc -p .",
+    "types": "orca plugin types . && node -e \"require('fs').cpSync('.orca/types', 'orca-types', { recursive: true })\"",
+    "test": "node test/edits.test.mts && node test/run.mjs test/runtime.test.mts && node test/run.mjs test/config.test.mts && node test/run.mjs test/agentText.test.mts && node test/run.mjs test/editing.test.mts && node test/run.mjs test/lombokOutline.test.mts && node test/run.mjs test/launch.test.mts && node test/run.mjs test/projectTree.test.mts && node test/run.mjs test/jdkDownload.test.mts && node test/run.mjs test/changedLines.test.mts && node test/run.mjs test/apiDiff.test.mts && node test/run.mjs test/editorConfig.test.mts && node test/run.mjs test/agentQuery.test.mts && node test/run.mjs test/ciConfig.test.mts && node test/run.mjs test/archive.test.mts",
+    "test:provision": "node test/run.mjs test/provision.test.mts",
+    "test:upgrade": "npm run build && node test/upgrade.mjs",
+    "test:perf": "npm run build && node test/perf.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "esbuild": "0.28.2",
+    "monaco-editor": "0.58.0",
+    "typescript": "7.0.2"
+  }
+}

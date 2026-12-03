@@ -1,0 +1,38 @@
+{
+  "extends": "./orca-types/tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "target": "es2022",
+    "lib": [
+      "es2022",
+      "dom"
+    ],
+    "types": [
+      "orca",
+      "orca-host",
+      "orca-frame",
+      "orca-worker",
+      "orca-services",
+      "node"
+    ],
+    "paths": {
+      "@monaco/*": [
+        "./node_modules/monaco-editor/esm/vs/*"
+      ],
+      "@monaco-lsp/*": [
+        "./node_modules/monaco-editor/esm/external/monaco-lsp-client/out/*"
+      ]
+    },
+    "typeRoots": [
+      "./orca-types",
+      "./node_modules/@types"
+    ]
+  },
+  "include": [
+    "src"
+  ]
+}

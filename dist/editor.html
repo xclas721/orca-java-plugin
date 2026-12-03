@@ -1,0 +1,179 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Java (JDT LS)</title>
+<link rel="stylesheet" href="editor.css">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--orca-background, #1e1e1e); color: var(--orca-foreground, #ccc); }
+  body { display: flex; flex-direction: column; font: 12px system-ui, -apple-system, "Segoe UI", sans-serif; }
+  #editor { flex: 1; min-height: 0; }
+  #status { flex: none; display: flex; gap: 14px; align-items: center; height: 22px; padding: 0 10px;
+    border-top: 1px solid var(--orca-border, #333); color: var(--orca-muted-foreground, #999); white-space: nowrap; overflow: hidden; }
+  #status-file { overflow: hidden; text-overflow: ellipsis; }
+  #status-server { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+  #status-server::before { content: "●"; margin-right: 5px; color: #d7a600; }
+  #status-server[data-state="ready"]::before { color: #3fb950; }
+  #status-server[data-state="error"]::before { color: #f85149; }
+  #status-server[data-state="error"] { color: #f85149; }
+  #library-bar { flex: none; display: flex; gap: 10px; align-items: center; height: 26px; padding: 0 10px;
+    border-bottom: 1px solid var(--orca-border, #333); background: var(--orca-muted, rgba(127,127,127,.12)); white-space: nowrap; overflow: hidden; }
+  #library-bar[hidden] { display: none; }
+  #library-title { overflow: hidden; text-overflow: ellipsis; }
+  #library-origin { color: var(--orca-muted-foreground, #999); overflow: hidden; text-overflow: ellipsis; }
+  #library-back { margin-left: auto; flex: none; font: inherit; color: inherit; background: none; cursor: pointer;
+    border: 1px solid var(--orca-border, #555); border-radius: 4px; padding: 1px 8px; }
+  #library-back:hover { background: rgba(127,127,127,.2); }
+  #crumbs { flex: none; display: flex; align-items: center; gap: 2px; height: 22px; padding: 0 6px; overflow: hidden; white-space: nowrap;
+    color: var(--orca-muted-foreground, #999); }
+  #crumbs:empty { display: none; }
+  .crumb { display: inline-flex; align-items: center; gap: 4px; font: inherit; color: inherit; background: none; border: none; border-radius: 3px;
+    padding: 1px 4px; cursor: pointer; min-width: 0; }
+  .crumb:last-child { color: var(--orca-foreground, #ccc); }
+  .crumb:hover { background: rgba(127,127,127,.2); color: var(--orca-foreground, #ccc); }
+  .crumb-sep { flex: none; opacity: .6; }
+  .status-button { font: inherit; color: inherit; background: none; border: none; border-radius: 3px; padding: 0 5px; height: 18px; cursor: pointer; flex: none; }
+  .status-button:hover, .status-button.active { background: rgba(127,127,127,.25); color: var(--orca-foreground, #ccc); }
+  .status-button[hidden] { display: none; }
+  #tree-panel { flex: none; position: relative; height: 220px; display: flex; flex-direction: column; border-top: 1px solid var(--orca-border, #333); }
+  #tree-panel[hidden] { display: none; }
+  #tree-resize { position: absolute; top: -3px; left: 0; right: 0; height: 6px; cursor: ns-resize; z-index: 1; }
+  #tree-head { flex: none; display: flex; gap: 6px; align-items: center; height: 26px; padding: 0 8px;
+    background: var(--orca-muted, rgba(127,127,127,.12)); white-space: nowrap; overflow: hidden; }
+  #tree-title { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+  #tree-modes { display: flex; gap: 4px; }
+  .tree-mode, #tree-close { font: inherit; color: inherit; background: none; cursor: pointer;
+    border: 1px solid var(--orca-border, #555); border-radius: 4px; padding: 1px 8px; }
+  .tree-mode[aria-pressed="true"] { background: rgba(127,127,127,.3); }
+  .tree-mode:hover, #tree-close:hover { background: rgba(127,127,127,.2); }
+  #tree-close { border: none; padding: 1px 6px; }
+  #tree-body { flex: 1; overflow: auto; outline: none; padding: 2px 0; }
+  .tree-row { display: flex; align-items: center; gap: 4px; height: 22px; padding-right: 8px; cursor: pointer; white-space: nowrap; }
+  .tree-row:hover { background: rgba(127,127,127,.12); }
+  .tree-row.selected { background: rgba(127,127,127,.25); }
+  #tree-body:focus .tree-row.selected { background: rgba(0,120,215,.4); }
+  .tree-chevron { flex: none; width: 16px; text-align: center; }
+  .tree-icon { flex: none; }
+  .tree-detail, .tree-note { color: var(--orca-muted-foreground, #999); overflow: hidden; text-overflow: ellipsis; }
+  .tree-note { height: 22px; line-height: 22px; white-space: nowrap; }
+  #run-panel { flex: none; height: 240px; display: flex; flex-direction: column; border-top: 1px solid var(--orca-border, #333); position: relative; }
+  #run-panel[hidden] { display: none; }
+  #run-resize { position: absolute; top: -3px; left: 0; right: 0; height: 6px; cursor: ns-resize; z-index: 1; }
+  #run-head { flex: none; display: flex; gap: 8px; align-items: center; height: 26px; padding: 0 8px;
+    background: var(--orca-muted, rgba(127,127,127,.12)); white-space: nowrap; overflow: hidden; }
+  #run-tabs, #run-toolbar { display: flex; gap: 4px; flex: none; }
+  #run-title { flex: 1; overflow: hidden; text-overflow: ellipsis; color: var(--orca-muted-foreground, #999); }
+  #run-close { font: inherit; color: inherit; background: none; border: none; border-radius: 4px; padding: 1px 6px; cursor: pointer; }
+  .run-button { font: inherit; color: inherit; background: none; cursor: pointer; min-width: 24px;
+    border: 1px solid var(--orca-border, #555); border-radius: 4px; padding: 1px 6px; }
+  .run-button:hover:not(:disabled), #run-close:hover { background: rgba(127,127,127,.2); }
+  .run-button:disabled { opacity: .4; cursor: default; }
+  #run-body { flex: 1; min-height: 0; display: flex; }
+  #run-body > div { flex: 1; min-width: 0; min-height: 0; }
+  #run-body > div[hidden] { display: none; }
+  #run-console { display: flex; flex-direction: column; }
+  #run-output { flex: 1; overflow: auto; padding: 4px 10px; white-space: pre-wrap; word-break: break-all; user-select: text;
+    font: 12px/1.45 ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; color: var(--orca-foreground, #ccc); }
+  #run-input { flex: none; font: 12px ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; color: inherit; background: transparent;
+    border: none; border-top: 1px solid var(--orca-border, #333); padding: 4px 10px; outline: none; }
+  #run-input[hidden] { display: none; }
+  .run-out-stderr { color: #f48771; }
+  .run-out-console, .run-out-input { color: var(--orca-muted-foreground, #999); }
+  .run-out-result { color: #4fc1ff; }
+  .run-trace { cursor: pointer; text-decoration: underline dotted; }
+  .run-trace:hover { color: #4fc1ff; }
+  #run-debug, #run-tests { display: flex; }
+  #run-stack, #run-test-list { flex: 0 0 42%; overflow: auto; border-right: 1px solid var(--orca-border, #333); padding: 2px 0; }
+  #run-variables, #run-test-detail { flex: 1; overflow: auto; padding: 2px 0; min-width: 0; }
+  #run-test-detail { padding: 4px 10px; white-space: pre-wrap; word-break: break-all; user-select: text;
+    font: 12px/1.45 ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; }
+  #run-debug .tree-row, #run-tests .tree-row { padding-left: 8px; }
+  .run-nosource { opacity: .55; }
+  .run-exception { padding: 3px 8px; color: #f48771; white-space: pre-wrap; }
+  .run-threads { margin: 3px 8px; max-width: calc(100% - 16px); font: inherit; color: inherit; background: var(--orca-background, #1e1e1e); border: 1px solid var(--orca-border, #555); border-radius: 4px; }
+  .run-filters { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; color: var(--orca-muted-foreground, #999); }
+  .run-filter { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  .run-var-name { color: #9cdcfe; }
+  .run-var-value { overflow: hidden; text-overflow: ellipsis; }
+  .run-summary { padding: 3px 8px; color: var(--orca-muted-foreground, #999); white-space: normal; }
+  .run-test-icon { flex: none; width: 16px; text-align: center; }
+  .run-test-passed .run-test-icon { color: #3fb950; }
+  .run-test-failed .run-test-icon, .run-test-errored .run-test-icon { color: #f85149; }
+  .run-test-skipped .run-test-icon { color: #d7a600; }
+  .run-test-title { font-weight: 600; margin-bottom: 4px; }
+  .run-expected { color: #3fb950; }
+  .run-actual { color: #f85149; margin-bottom: 4px; }
+  .orca-bp { background: radial-gradient(circle at 50% 50%, #e51400 0 5px, transparent 5.5px); cursor: pointer; }
+  .orca-bp.orca-bp-unverified { background: radial-gradient(circle at 50% 50%, transparent 0 3.5px, #848484 4px 5px, transparent 5.5px); }
+  .orca-bp.orca-bp-conditional { background: radial-gradient(circle at 50% 50%, #fff 0 1.5px, #e51400 2px 5px, transparent 5.5px); }
+  .orca-bp.orca-bp-log { background: linear-gradient(45deg, transparent 30%, #e51400 30% 70%, transparent 70%); }
+  .orca-debug-line { background: rgba(255, 220, 0, .22); }
+  .orca-debug-line-caller { background: rgba(110, 200, 110, .18); }
+  .orca-debug-arrow::after, .orca-debug-arrow-caller::after { content: "➤"; position: absolute; left: 3px; font-size: 11px; color: #ffcc00; }
+  .orca-debug-arrow-caller::after { color: #6ec86e; }
+  .orca-test-mark::after { position: absolute; left: 4px; font-size: 11px; }
+  .orca-test-passed::after { content: "✓"; color: #3fb950; }
+  .orca-test-failed::after { content: "✗"; color: #f85149; }
+  .orca-test-skipped::after { content: "⊘"; color: #d7a600; }
+  .orca-test-running::after { content: "◐"; color: #999; }
+  .monaco-editor .margin-view-overlays .cgmr { cursor: pointer; }
+  .orca-cov { margin-left: 3px; width: 3px !important; }
+  .orca-cov-covered { background: #3fb950; }
+  .orca-cov-partial { background: #d7a600; }
+  .orca-cov-missed { background: #f85149; }
+</style>
+</head>
+<body>
+<div id="library-bar" hidden>
+  <span id="library-title"></span>
+  <span id="library-origin"></span>
+  <button id="library-back" type="button" title="Alt+←"></button>
+</div>
+<div id="crumbs"></div>
+<div id="editor"></div>
+<div id="tree-panel" hidden>
+  <div id="tree-resize"></div>
+  <div id="tree-head">
+    <span id="tree-title"></span>
+    <span id="tree-modes"></span>
+    <button id="tree-close" type="button" title="Close (Esc)">✕</button>
+  </div>
+  <div id="tree-body" role="tree"></div>
+</div>
+<div id="run-panel" hidden>
+  <div id="run-resize"></div>
+  <div id="run-head">
+    <span id="run-tabs"></span>
+    <span id="run-title"></span>
+    <span id="run-toolbar"></span>
+    <button id="run-close" type="button" title="Close">✕</button>
+  </div>
+  <div id="run-body">
+    <div id="run-console">
+      <div id="run-output"></div>
+      <input id="run-input" type="text" spellcheck="false" autocomplete="off" hidden>
+    </div>
+    <div id="run-debug" hidden>
+      <div id="run-stack"></div>
+      <div id="run-variables"></div>
+    </div>
+    <div id="run-tests" hidden>
+      <div id="run-test-list"></div>
+      <div id="run-test-detail"></div>
+    </div>
+  </div>
+</div>
+<div id="status">
+  <span id="status-file">Java</span>
+  <span id="status-server" data-state="starting">Loading…</span>
+  <button id="status-run" class="status-button" type="button" title="Run, debug, test (F5 debugs, Ctrl+F5 runs)">▶ Run</button>
+  <button id="status-outline" class="status-button" type="button" title="Outline">☰ Outline</button>
+  <button id="status-problems" class="status-button" type="button"></button>
+  <button id="status-project" class="status-button" type="button" title="Problems in the whole project (Shift+Alt+M)" hidden></button>
+  <button id="status-trust" class="status-button" type="button" hidden></button>
+  <button id="status-jdk" class="status-button" type="button" hidden></button>
+  <span id="status-latency"></span>
+</div>
+<script type="module" src="editor.js"></script>
+</body>
+</html>

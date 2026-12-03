@@ -1,0 +1,7 @@
+node_modules/
+.orca/
+target/
+.orca/shots/
+.DS_Store
+Thumbs.db
+*.log
