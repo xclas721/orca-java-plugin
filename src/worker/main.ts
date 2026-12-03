@@ -13,7 +13,7 @@ import { adoptiumPlatform, adoptiumUrl, componentFromAdoptium } from './jdkDownl
 import { javaLevel } from './projectTree'
 import { buildCommand, detectBuild, moduleGoals, validGoals } from './buildTool'
 import { language, languageOf, messages, setLocale, t } from '../i18n'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { Runner, type Breakpoint, type TestItem } from './runner'
 import { writeClipboard } from './clipboard'
 import { createAgentWatch, type ToolEvent } from './agentWatch'
@@ -198,9 +198,12 @@ export default function activate(orca: OrcaWorkerApi): void {
     void scheduleAgentQueries()
   })
 
+  // Real paths, as files are: a workspace opened through a link (macOS /var, a symlink, a Windows
+  // junction or short name) must still hold the files in it.
   async function workspaces(): Promise<Workspace[]> {
     const { workspaces } = await orca.host.call('workspace.list', {})
-    return workspaces.filter((w) => !w.hostId || w.hostId === 'local').map((w) => ({ id: w.id, path: w.path }))
+    const local = workspaces.filter((w) => !w.hostId || w.hostId === 'local')
+    return Promise.all(local.map(async (w) => ({ id: w.id, path: await realpath(w.path).catch(() => w.path) })))
   }
 
   async function focusedWorkspace(): Promise<Workspace | null> {
@@ -987,13 +990,16 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.hooks.on('editor.save.before', async (event, next) => {
     if (!/\.java$/i.test(event.path)) return
     // Orca gives the path relative to the workspace (an absolute one is taken as it is).
+    // Real paths throughout, as the workspaces and the language servers' roots are.
+    const real = (p: string) => realpath(p).catch(() => p)
+    const absolute = path.isAbsolute(event.path) ? await real(event.path) : null
     let workspace: Workspace | undefined
     try {
-      workspace = saveWorkspace(await workspaces(), event)
+      workspace = saveWorkspace(await workspaces(), absolute ? { ...event, path: absolute } : event)
     } catch {
       // Without the workspace list only an absolute path can be placed.
     }
-    const file = path.isAbsolute(event.path) ? event.path : workspace ? path.resolve(workspace.path, event.path) : null
+    const file = absolute ?? (workspace ? await real(path.resolve(workspace.path, event.path)) : null)
     if (!file) return
     const hub = [...hubs.values()].find((h) => inside(h.root, file))
     if (!hub) return
@@ -1016,7 +1022,16 @@ export default function activate(orca: OrcaWorkerApi): void {
    */
   function saveWorkspace(all: Workspace[], event: { workspaceId: string | null; path: string }): Workspace | undefined {
     if (path.isAbsolute(event.path)) return all.filter((w) => inside(w.path, event.path)).sort((a, b) => b.path.length - a.path.length)[0]
-    const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
+    const same = (a: string, b: string) => {
+      const real = (p: string) => {
+        try {
+          return realpathSync.native(p)
+        } catch {
+          return p
+        }
+      }
+      return path.resolve(real(a)).toLowerCase() === path.resolve(real(b)).toLowerCase()
+    }
     const suffix = event.workspaceId?.includes('::') ? event.workspaceId.slice(event.workspaceId.indexOf('::') + 2) : null
     return (
       all.find((w) => w.id === event.workspaceId) ??

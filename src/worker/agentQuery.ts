@@ -6,7 +6,7 @@
 // The answers are plain text in `path:line:column` form, paths relative to the caller's folder.
 
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -136,14 +136,25 @@ export async function answer(host: QueryHost, cwd: string, args: string[]): Prom
   return notices.length ? `${text}\n\n${notices.join('\n')}` : text
 }
 
-async function answerWith(host: QueryHost, cwd: string, args: string[], used: Set<QueryHub>): Promise<string> {
+/** The real path of `p` when it exists: the language servers' roots are real paths. */
+function real(p: string): string {
+  try {
+    return realpathSync.native(p)
+  } catch {
+    return p
+  }
+}
+
+async function answerWith(host: QueryHost, callerCwd: string, args: string[], used: Set<QueryHub>): Promise<string> {
   const [command, ...rest] = args
   if (!command || command === 'help' || command === '--help' || command === '-h') return USAGE
+  // A terminal may sit in a folder reached through a link (a symlink, macOS /var, a Windows short name).
+  const cwd = real(callerCwd)
   // Relative to the caller's folder; failing that, to a project or workspace folder that has it.
   const resolve = (relative: string) => {
     const here = path.resolve(cwd, relative)
-    if (existsSync(here) || path.isAbsolute(relative)) return here
-    return (host.roots?.() ?? []).map((root) => path.resolve(root, relative)).find((p) => existsSync(p)) ?? here
+    if (existsSync(here) || path.isAbsolute(relative)) return real(here)
+    return real((host.roots?.() ?? []).map((root) => path.resolve(root, relative)).find((p) => existsSync(p)) ?? here)
   }
   const hubOf = (fileOrDir: string) => {
     const hub = host.hubFor(fileOrDir)

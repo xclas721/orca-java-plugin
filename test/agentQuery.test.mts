@@ -1,7 +1,7 @@
 // Offline checks of the agents' language-server command (src/worker/agentQuery.ts), with a fake
 // language server; the real one is in the upgrade check. Run: npm test
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -26,7 +26,8 @@ const fails = async (f: () => unknown, pattern: RegExp, what: string) => {
   }
 }
 
-const root = mkdtempSync(path.join(os.tmpdir(), 'orca-java-agent-'))
+// Real, as the command's own folder is (macOS: /var is /private/var).
+const root = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'orca-java-agent-')))
 try {
   const cwd = root
   eq(parseLocation('src/A.java:12:greet', cwd), { file: path.join(root, 'src', 'A.java'), line: 12, column: null, name: 'greet' }, 'location with a name')

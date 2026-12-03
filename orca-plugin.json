@@ -3,7 +3,7 @@
   "id": "brewhale",
   "publisher": "xclas721",
   "name": "Brewhale — Java for Orca",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Java in Orca on Eclipse JDT LS: completion, diagnostics, navigation, refactoring, run, debug and tests, with Maven, Gradle and Lombok. Coding agents can ask the same language server through a command and MCP tools.",
   "author": {
     "name": "xclas721",

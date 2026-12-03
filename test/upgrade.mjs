@@ -7,7 +7,7 @@
 //
 // --lombok-matrix  also restarts the server with every Lombok in ~/.m2 and reports which ones still
 //                  generate getters with this JDT LS (to set MIN_PROJECT_LOMBOK in src/worker/lombok.ts).
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -298,7 +298,7 @@ try {
     const untrustedInfo = String(await commands.get('runtimeInfo')())
     check(untrustedInfo.includes('還沒被信任') && untrustedInfo.includes('未啟用'), 'trust: runtime info says lightweight because not trusted, run/debug/test off')
     const answered = await untrusted.call('trust', { trusted: true })
-    check(answered.ok && answered.folder === workspace, `trust: the workspace is trusted — ${JSON.stringify(answered)}`)
+    check(answered.ok && answered.folder === realpathSync.native(workspace), `trust: the workspace is trusted — ${JSON.stringify(answered)}`)
     const t0 = Date.now()
     while (!untrusted.detached && Date.now() - t0 < 20_000) await sleep(200)
     check(untrusted.detached, 'trust: trusting restarts the server (the tab reloads)')
@@ -592,7 +592,7 @@ try {
     const covered = await run(greeterTest, 'test', { debug: false, items: [testClass], coverage: true })
     await until(() => (greeterTest.run?.coverage?.version ?? 0) > before || (greeterTest.run?.notice?.error && /涵蓋率/.test(greeterTest.run.notice.text)), 120_000)
     const summary = greeterTest.run?.coverage
-    const greeterUri = pathToFileURL(file('Greeter.java')).href
+    const greeterUri = pathToFileURL(realpathSync.native(file('Greeter.java'))).href
     const lines = (await run(greeterTest, 'coverage', { uri: greeterUri })).lines
     const testLines = (await run(greeterTest, 'coverage', { uri: greeterTest.uri })).lines
     check(covered.ok && summary?.total > 0 && summary.covered > 0 && summary.covered <= summary.total && lines?.covered.length > 0, 'Coverage: Greeter.java lines run by GreeterTest are marked', JSON.stringify({ covered, summary, lines, notice: greeterTest.run?.notice, tail: greeterTest.output.slice(-300) }))
@@ -604,7 +604,7 @@ try {
 
   // Test <-> tested class.
   {
-    const target = await greeterTest.call('javaCommand', { command: 'vscode.java.test.navigateToTestOrTarget', arguments: [greeterTest.uri, false] }).catch((e) => ({ error: String(e) }))
+    const target = await greeterTest.call('javaCommand', { command: 'vscode.java.test.navigateToTestOrTarget', arguments: [greeterTest.modelUri, false] }).catch((e) => ({ error: String(e) }))
     const items = target?.result?.items ?? []
     check(items.some((i) => i.fullyQualifiedName === 'demo.Greeter' && /Greeter.java$/.test(i.uri)), 'Go to tested class: GreeterTest leads to Greeter', JSON.stringify(target))
   }
@@ -619,6 +619,8 @@ try {
     const before = Math.max(flaky.run?.notice?.id ?? 0, greeterTest.run?.notice?.id ?? 0)
     const repeated = flakyClass ? await run(flaky, 'test', { debug: false, items: [flakyClass], repeat: 4 }) : { ok: false, reason: 'no FlakyTest' }
     await until(() => (flaky.run?.notice?.id ?? 0) > before, 180_000)
+    // The summary reaches the tab's output a moment after the notice.
+    await until(() => /跑了 \d+ 次/.test(flaky.output), 10_000)
     const notice = flaky.run?.notice
     check(repeated.ok && notice?.error && /時好時壞/.test(notice.text) && /sometimes\(\)[^\n]*4 次中失敗 2 次/.test(flaky.output) && !/always\(\)[^\n]*失敗/.test(flaky.output), 'Test: repeated 4 times, the flaky test is found (failed 2 of 4)', JSON.stringify({ repeated, notice, sessions: flaky.run?.sessions, focused: flaky.run?.session && { title: flaky.run.session.title, state: flaky.run.session.state, error: flaky.run.session.error }, tail: flaky.output.slice(-400), greeterTail: greeterTest.output.slice(-300) }))
     await flaky.close()
@@ -1280,7 +1282,7 @@ try {
   check(false, 'run', error?.stack ?? String(error))
 } finally {
   await deactivate()
-  writeTrust(readTrust().filter((d) => !String(d.folder).startsWith(scratch)))
+  writeTrust(readTrust().filter((d) => !String(d.folder).startsWith(scratch) && !String(d.folder).startsWith(realpathSync.native(scratch))))
   // JDT LS gets `exit` after 1 s and is killed after 4 s; its files stay locked until then.
   await sleep(5000)
   // The JDT LS workspace of the scratch copy (see dataDir in src/worker/runtime.ts).

@@ -271,8 +271,8 @@ function inside2(dest, name) {
 async function reallyInside(dest, file, name) {
   let existing = file;
   while (!existsSync3(existing) && path3.dirname(existing) !== existing) existing = path3.dirname(existing);
-  const [real, root] = await Promise.all([realpath2(existing), realpath2(dest)]);
-  if (real !== root && !real.startsWith(root + path3.sep)) throw new Error(`unsafe link in archive: ${name}`);
+  const [real2, root] = await Promise.all([realpath2(existing), realpath2(dest)]);
+  if (real2 !== root && !real2.startsWith(root + path3.sep)) throw new Error(`unsafe link in archive: ${name}`);
 }
 async function makeLinks(dest, links) {
   for (const l of links) {
@@ -1011,16 +1011,16 @@ function detectJdks() {
   const seen = /* @__PURE__ */ new Set();
   const out = [];
   for (const candidate of candidates()) {
-    let real;
+    let real2;
     try {
-      real = realpathSync(candidate);
+      real2 = realpathSync(candidate);
     } catch {
       continue;
     }
-    const key2 = WINDOWS3 || process.platform === "darwin" ? real.toLowerCase() : real;
+    const key2 = WINDOWS3 || process.platform === "darwin" ? real2.toLowerCase() : real2;
     if (seen.has(key2)) continue;
     seen.add(key2);
-    const jdk = readJdk(real);
+    const jdk = readJdk(real2);
     if (jdk) out.push({ ...jdk, home: path6.resolve(candidate) });
   }
   return out.sort((a, b) => b.major - a.major || compareVersions(b.version, a.version));
@@ -3486,7 +3486,7 @@ function validGoals(goals) {
 }
 
 // src/worker/main.ts
-import { existsSync as existsSync16, mkdirSync as mkdirSync6, readFileSync as readFileSync12, rmSync as rmSync2, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync16, mkdirSync as mkdirSync6, readFileSync as readFileSync12, realpathSync as realpathSync3, rmSync as rmSync2, writeFileSync as writeFileSync5 } from "node:fs";
 
 // src/worker/runner.ts
 import { existsSync as existsSync11, mkdirSync as mkdirSync2, mkdtempSync, readFileSync as readFileSync5, rmSync, writeFileSync } from "node:fs";
@@ -4628,11 +4628,11 @@ ${session.attached ? t(M9.detached, session.title) : session.exitCode !== null ?
     let budget = 40;
     for (const v of list) {
       if (!v.presentationHint?.lazy || !v.variablesReference || budget-- <= 0) continue;
-      const real = ((await dap.request("variables", { variablesReference: v.variablesReference }, 5e3).catch(() => null))?.variables ?? [])[0];
-      if (real) {
-        v.value = real.value;
-        v.variablesReference = real.variablesReference ?? 0;
-        v.type = real.type ?? v.type;
+      const real2 = ((await dap.request("variables", { variablesReference: v.variablesReference }, 5e3).catch(() => null))?.variables ?? [])[0];
+      if (real2) {
+        v.value = real2.value;
+        v.variablesReference = real2.variablesReference ?? 0;
+        v.type = real2.type ?? v.type;
       }
     }
     return list.map((v) => ({
@@ -5176,7 +5176,7 @@ function apiChangesText(files) {
 
 // src/worker/agentQuery.ts
 import { randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
-import { existsSync as existsSync12, mkdirSync as mkdirSync4, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync12, mkdirSync as mkdirSync4, realpathSync as realpathSync2, writeFileSync as writeFileSync3 } from "node:fs";
 import http2 from "node:http";
 import path17 from "node:path";
 import { fileURLToPath as fileURLToPath4, pathToFileURL as pathToFileURL3 } from "node:url";
@@ -5386,13 +5386,21 @@ async function answer(host, cwd, args) {
 
 ${notices.join("\n")}` : text;
 }
-async function answerWith(host, cwd, args, used) {
+function real(p) {
+  try {
+    return realpathSync2.native(p);
+  } catch {
+    return p;
+  }
+}
+async function answerWith(host, callerCwd, args, used) {
   const [command, ...rest] = args;
   if (!command || command === "help" || command === "--help" || command === "-h") return USAGE;
+  const cwd = real(callerCwd);
   const resolve = (relative) => {
     const here = path17.resolve(cwd, relative);
-    if (existsSync12(here) || path17.isAbsolute(relative)) return here;
-    return (host.roots?.() ?? []).map((root) => path17.resolve(root, relative)).find((p) => existsSync12(p)) ?? here;
+    if (existsSync12(here) || path17.isAbsolute(relative)) return real(here);
+    return real((host.roots?.() ?? []).map((root) => path17.resolve(root, relative)).find((p) => existsSync12(p)) ?? here);
   };
   const hubOf = (fileOrDir) => {
     const hub = host.hubFor(fileOrDir);
@@ -6314,7 +6322,8 @@ function activate(orca) {
   });
   async function workspaces() {
     const { workspaces: workspaces2 } = await orca.host.call("workspace.list", {});
-    return workspaces2.filter((w) => !w.hostId || w.hostId === "local").map((w) => ({ id: w.id, path: w.path }));
+    const local = workspaces2.filter((w) => !w.hostId || w.hostId === "local");
+    return Promise.all(local.map(async (w) => ({ id: w.id, path: await realpath4(w.path).catch(() => w.path) })));
   }
   async function focusedWorkspace() {
     const context = await orca.host.call("workspace.readContext", {});
@@ -7019,12 +7028,14 @@ function activate(orca) {
   });
   orca.hooks.on("editor.save.before", async (event, next) => {
     if (!/\.java$/i.test(event.path)) return;
+    const real2 = (p) => realpath4(p).catch(() => p);
+    const absolute = path22.isAbsolute(event.path) ? await real2(event.path) : null;
     let workspace;
     try {
-      workspace = saveWorkspace(await workspaces(), event);
+      workspace = saveWorkspace(await workspaces(), absolute ? { ...event, path: absolute } : event);
     } catch {
     }
-    const file = path22.isAbsolute(event.path) ? event.path : workspace ? path22.resolve(workspace.path, event.path) : null;
+    const file = absolute ?? (workspace ? await real2(path22.resolve(workspace.path, event.path)) : null);
     if (!file) return;
     const hub = [...hubs.values()].find((h) => inside(h.root, file));
     if (!hub) return;
@@ -7040,7 +7051,16 @@ function activate(orca) {
   });
   function saveWorkspace(all, event) {
     if (path22.isAbsolute(event.path)) return all.filter((w) => inside(w.path, event.path)).sort((a, b) => b.path.length - a.path.length)[0];
-    const same = (a, b) => path22.resolve(a).toLowerCase() === path22.resolve(b).toLowerCase();
+    const same = (a, b) => {
+      const real2 = (p) => {
+        try {
+          return realpathSync3.native(p);
+        } catch {
+          return p;
+        }
+      };
+      return path22.resolve(real2(a)).toLowerCase() === path22.resolve(real2(b)).toLowerCase();
+    };
     const suffix = event.workspaceId?.includes("::") ? event.workspaceId.slice(event.workspaceId.indexOf("::") + 2) : null;
     return all.find((w) => w.id === event.workspaceId) ?? (suffix ? all.find((w) => same(w.path, suffix)) : void 0) ?? (suffix && path22.isAbsolute(suffix) ? { id: event.workspaceId ?? "", path: suffix } : void 0) ?? all.find((w) => existsSync16(path22.resolve(w.path, event.path)));
   }
