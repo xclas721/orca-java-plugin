@@ -1199,6 +1199,9 @@ try {
     gitIn('config', 'user.email', 'test@example.com')
     gitIn('config', 'user.name', 'test')
     gitIn('config', 'core.autocrlf', 'false')
+    // JDT LS rewrites target/ while git indexes it (a class file can vanish under git add on Windows).
+    mkdirSync(path.join(workspace, '.git', 'info'), { recursive: true })
+    writeFileSync(path.join(workspace, '.git', 'info', 'exclude'), 'target/\nbin/\n')
     gitIn('add', '-A')
     gitIn('commit', '-q', '-m', 'baseline')
     const warn = new Tab('warn', warnFile)
