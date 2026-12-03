@@ -3,7 +3,7 @@
 // (both versions go to temporary files), so the result matches what `git diff` would show.
 
 import { execFile } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -44,7 +44,10 @@ export async function changedLines(file: string, text: string): Promise<LineRang
   let old: string
   try {
     top = (await git(['rev-parse', '--show-toplevel'], path.dirname(file))).trim()
-    const relative = path.relative(top, file).split(path.sep).join('/')
+    // git answers with the real path; the file's may go through a link (macOS: /var is
+    // /private/var) or use short names (Windows: RUNNER~1), so both are made real first.
+    top = await realpath(top)
+    const relative = path.relative(top, await realpath(file)).split(path.sep).join('/')
     if (!relative || relative.startsWith('..')) return null
     old = await git(['show', `HEAD:${relative}`], top)
   } catch {

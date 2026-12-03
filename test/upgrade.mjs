@@ -97,7 +97,7 @@ const logs = []
 const orca = {
   log: (line) => {
     logs.push(line)
-    if ((/error|exception|failed|cannot/i.test(line) || /\[run\] (hot|redefine)/.test(line)) && !/\[trace\]/.test(line)) console.log('  [log]', line.slice(0, /bundle/i.test(line) ? 9000 : 300))
+    if ((/error|exception|failed|cannot/i.test(line) || /\[run\] (hot|redefine)/.test(line) || /\[worker\] (restarting|cleaning)/.test(line)) && !/\[trace\]/.test(line)) console.log('  [log]', line.slice(0, /bundle/i.test(line) ? 9000 : 300))
   },
   panels: { handle: (name, fn) => handlers.set(name, fn), post() {} },
   commands: { register: (id, fn) => commands.set(id, fn) },
@@ -200,9 +200,20 @@ class Tab {
     }
   }
   request(method, params) {
+    // A tab the worker has detached (its server restarted) gets no answers: say so at once rather
+    // than wait for ever, and give up on any request after two minutes, so a hang shows up as a
+    // failure with its name instead of a cancelled CI job.
+    if (this.detached) return Promise.resolve({ error: { message: `detached before ${method}` } })
     const id = this.nextId++
     this.call('lsp', { messages: [{ jsonrpc: '2.0', id, method, params }] })
-    return new Promise((resolve) => this.waiting.set(id, { resolve }))
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.waiting.delete(id)
+        console.log(`  [test] ${this.id}: no answer to ${method} after 120 s`)
+        resolve({ error: { message: `timeout: ${method}` } })
+      }, 120_000)
+      this.waiting.set(id, { resolve: (m) => (clearTimeout(timer), resolve(m)) })
+    })
   }
   notify(method, params) {
     this.call('lsp', { messages: [{ jsonrpc: '2.0', method, params }] })
@@ -293,10 +304,23 @@ try {
     check(untrusted.detached, 'trust: trusting restarts the server (the tab reloads)')
   }
 
-  const app = new Tab('app', file('App.java'))
+  let app = new Tab('app', file('App.java'))
   const startMs = await app.open()
   check(true, `server ready in ${(startMs / 1000).toFixed(1)}s`, app.statuses.slice(0, 4).join(' → '))
   check(app.attach.trust === 'trusted' && !app.attach.askTrust, 'trust: remembered, not asked again')
+  // On a machine whose Maven cache had no Lombok yet (a fresh CI runner), this first server runs the
+  // bundled Lombok and the import has just downloaded the project's: the next reload switches to it,
+  // which restarts the server. Do that reload now, so the setting changes below start steady.
+  {
+    settingsListener()
+    const t0 = Date.now()
+    while (!app.detached && Date.now() - t0 < 10_000) await sleep(250)
+    if (app.detached) {
+      check(true, "the project's own Lombok, downloaded by the import, is picked up on the next reload (a restart)")
+      app = new Tab('app', file('App.java'))
+      await app.open()
+    }
+  }
   const caps = app.init.result?.capabilities ?? {}
   for (const cap of ['completionProvider', 'hoverProvider', 'definitionProvider', 'referencesProvider', 'renameProvider', 'codeActionProvider', 'documentSymbolProvider', 'workspaceSymbolProvider', 'callHierarchyProvider', 'typeHierarchyProvider', 'documentFormattingProvider']) {
     check(caps[cap], `initialize: ${cap}`)

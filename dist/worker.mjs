@@ -1,5 +1,5 @@
 // src/worker/main.ts
-import { readFile as readFile3, realpath as realpath3, rm as rm4 } from "node:fs/promises";
+import { readFile as readFile3, realpath as realpath4, rm as rm4 } from "node:fs/promises";
 import path22 from "node:path";
 import { fileURLToPath as fileURLToPath5, pathToFileURL as pathToFileURL4 } from "node:url";
 
@@ -4906,7 +4906,7 @@ var ViewStates = class _ViewStates {
 
 // src/worker/changedLines.ts
 import { execFile } from "node:child_process";
-import { mkdtemp, rm as rm3, writeFile as writeFile4 } from "node:fs/promises";
+import { mkdtemp, realpath as realpath3, rm as rm3, writeFile as writeFile4 } from "node:fs/promises";
 import os7 from "node:os";
 import path16 from "node:path";
 function hunkRanges(diff) {
@@ -4932,7 +4932,8 @@ async function changedLines(file, text) {
   let old;
   try {
     top = (await git(["rev-parse", "--show-toplevel"], path16.dirname(file))).trim();
-    const relative = path16.relative(top, file).split(path16.sep).join("/");
+    top = await realpath3(top);
+    const relative = path16.relative(top, await realpath3(file)).split(path16.sep).join("/");
     if (!relative || relative.startsWith("..")) return null;
     old = await git(["show", `HEAD:${relative}`], top);
   } catch {
@@ -6410,7 +6411,7 @@ function activate(orca) {
     let workspace = null;
     const all = await workspaces();
     if (chosen) {
-      file = await realpath3(chosen);
+      file = await realpath4(chosen);
     } else {
       const opened = await fromPendingOpen(text);
       if (opened) {
@@ -6476,7 +6477,7 @@ function activate(orca) {
     const { uri, range, panel } = input ?? {};
     if (typeof uri !== "string") return { ok: false, reason: "invalid uri" };
     if (!uri.startsWith("file:")) return { ok: false, reason: t(M10.cannotOpen, uri) };
-    const file = await realpath3(fileURLToPath5(uri)).catch(() => null);
+    const file = await realpath4(fileURLToPath5(uri)).catch(() => null);
     if (!file) return { ok: false, reason: t(M10.fileNotFound, uri) };
     const hub = panelHub.get(sessionKey(input, context));
     hub?.remember(pathToFileURL4(file).href);
@@ -6497,7 +6498,7 @@ function activate(orca) {
     let total = 0;
     for (const uri of uris.slice(0, 50)) {
       if (typeof uri !== "string" || !uri.startsWith("file:")) continue;
-      const file = await realpath3(fileURLToPath5(uri)).catch(() => null);
+      const file = await realpath4(fileURLToPath5(uri)).catch(() => null);
       if (!file || !roots.some((root) => inside(root, file))) continue;
       const text = await readFile3(file, "utf8").catch(() => null);
       if (text === null || (total += text.length) > 8 * 1024 * 1024) continue;
