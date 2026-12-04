@@ -89,6 +89,9 @@ const check = (ok, what, detail = '') => {
 
 // ---- fake Orca host ----
 const extraWorkspaces = []
+// The workspace Orca has focused (the trust commands act on it), and the status bar item's last update.
+let focusedId = 'ws1'
+let statusBar = null
 const handlers = new Map()
 const commands = new Map()
 const hooks = new Map()
@@ -104,8 +107,9 @@ const orca = {
   hooks: { on: (name, fn) => hooks.set(name, fn) },
   settings: { get: async () => ({ ...settings }), onDidChange: (fn) => ((settingsListener = fn), { dispose() {} }) },
   host: {
-    call: async (method) => {
-      if (method === 'workspace.readContext') return { workspaceId: 'ws1', branch: 'main', displayName: 'ws', terminals: [] }
+    call: async (method, params) => {
+      if (method === 'workspace.readContext') return { workspaceId: focusedId, branch: 'main', displayName: 'ws', terminals: [] }
+      if (method === 'statusBar.update') return ((statusBar = params), { ok: true })
       if (method === 'workspace.list') return { workspaces: [{ id: 'ws1', kind: 'worktree', name: 'ws', path: workspace, branch: 'main', hostId: 'local' }, ...extraWorkspaces], truncated: false }
       if (method === 'editor.open') return { opened: true }
       throw new Error(`unexpected host call ${method}`)
@@ -425,6 +429,52 @@ try {
     check(/^No Java problems/.test(fixed), 'agent command: deleted again, the error is gone', brief(fixed, 2))
     const problems = await agent('problems')
     check(/^Java problems in this folder \(0 errors, /.test(problems), "agent command: problems of the project (no errors, the fixture's warnings)", brief(problems, 2))
+
+    // Agents only, no Java tab: a project nobody opened gets its server when an agent asks. Until the
+    // person trusts it, that server is the syntax server and the answer says how to trust it.
+    {
+      const agentOnly = path.join(scratch, 'agent-only')
+      cpSync(path.resolve('test/fixtures/sample-maven'), agentOnly, { recursive: true, filter: (src) => !/[\\/]target([\\/]|$)/.test(src) })
+      extraWorkspaces.push({ id: 'ws-agent', kind: 'folder', name: 'agent-only', path: agentOnly, branch: 'main', hostId: 'local' })
+      // No tab has told this run's worker what the editor supports yet: start from the default.
+      rmSync(path.join(scratch, 'agent', 'client-capabilities.json'), { force: true })
+      const askIn = (cwd, ...args) =>
+        new Promise((resolve) =>
+          execFile(process.execPath, [path.join(scratch, 'agent', 'orca-java.mjs'), ...args], { cwd, encoding: 'utf8', timeout: 160_000 }, (error, stdout, stderr) =>
+            resolve(error ? `exit ${error.code}: ${stderr || stdout}` : stdout),
+          ),
+        )
+      // A slow runner may still be importing after the worker's 90 s: the answer says to ask again.
+      const ask = async (...args) => {
+        const first = await askIn(agentOnly, ...args)
+        return /still starting/.test(first) ? askIn(agentOnly, ...args) : first
+      }
+      const light = await ask('outline', 'src/main/java/demo/Greeter.java')
+      check(/class Greeter/.test(light) && /Java: Trust Current Workspace/.test(light), 'agents only: a project nobody opened answers from a server started for the question, lightweight until trusted, and says how to trust it', brief(light, 3))
+      await sleep(600)
+      check(statusBar?.tone === 'warning' && /Trust Current Workspace/.test(statusBar?.tooltip ?? ''), 'agents only: the status bar warns that a project is not trusted', JSON.stringify(statusBar))
+      focusedId = 'ws-agent'
+      const trustedText = String(await commands.get('trustWorkspace')())
+      focusedId = 'ws1'
+      check(trustedText.includes(realpathSync.native(agentOnly)), 'agents only: "Java: Trust Current Workspace" trusts the focused workspace', trustedText)
+      const callers = await ask('callers', 'src/main/java/demo/Greeter.java:7:greet')
+      check(/App\.java:10:/.test(callers) && /GreeterTest\.java/.test(callers) && !/lightweight/.test(callers), 'agents only: trusted, the restarted server imports the build (callers in App and the test)', brief(callers, 4))
+      await sleep(600)
+      const listed = String(await commands.get('runtimeInfo')())
+      check(listed.includes(realpathSync.native(agentOnly)) && statusBar?.tone === 'neutral' && /給 agent 用|for agents/.test(statusBar?.tooltip ?? ''), 'agents only: runtime info and the status bar list the server, marked as for agents', JSON.stringify(statusBar))
+      // A person opens a file of it in the Java editor: the server was started with the default
+      // capabilities, not the editor's, so it restarts once for the tab, which then works.
+      const late = new Tab('agent-only', path.join(agentOnly, 'src/main/java/demo/Greeter.java'))
+      // The server was ready, so the tab hears "ready" at once; its initialize then detaches it.
+      const first = await late.open().then(
+        () => 'opened',
+        (error) => error.message,
+      )
+      const restarted = late.detached
+      const lateReady = restarted ? await late.open().then(() => !late.detached, () => false) : false
+      check(restarted && lateReady && logs.some((l) => /a tab's client differs/.test(l)) && existsSync(path.join(scratch, 'agent', 'client-capabilities.json')), "agents only: the first tab restarts the agents' server with the editor's capabilities, which are kept", `first open: ${first}, detached: ${restarted}, then ready: ${lateReady}`)
+      await late.call('detach')
+    }
   }
 
   // Library source: String from the JDK, through java/classFileContents.

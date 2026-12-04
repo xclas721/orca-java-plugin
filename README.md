@@ -2,15 +2,27 @@
 
 # Brewhale — Java for Orca
 
-Java editing in [Orca](https://github.com/stablyai/orca), powered by Eclipse JDT LS. Open a `.java` file and you get completion, diagnostics, navigation, refactorings, run, debug and tests, with Maven, Gradle and Lombok. Coding agents in Orca can ask the same language server what you see in the editor.
+Java for [Orca](https://github.com/stablyai/orca)'s coding agents and for the people who check their work, powered by Eclipse JDT LS. Agents ask the language server instead of guessing with grep: where a method is defined, who calls it, what does not compile. When you want to look closer, switch a `.java` tab to the Java editor for completion, refactorings, run, debug, tests and coverage, with Maven, Gradle and Lombok.
 
 [中文說明](#中文說明)
 
 ![Completion in a Lombok class, with inlay hints and Run | Debug lenses](assets/screenshots/completion.png)
 
+## How it works
+
+- **By default, it serves agents.** `.java` files open in Orca's own Source editor. When an agent asks about a project (through the MCP tools or the `orca-java` command), Brewhale starts that project's language server in the background and answers once it is ready; the first question can take a minute. A server nobody has asked for 10 minutes, with no Java tab open, stops by itself, so several worktrees with an agent each do not keep one running each.
+- **When you need it, you turn the editor on.** Switch a `.java` tab's view to **Java (JDT LS)** to get the full editor and its run, debug, test, coverage and project views. Switch back to Source when you are done.
+- **Java in Orca's status bar** shows which language servers run and which are only for agents, and turns to a warning colour when a project is not trusted yet.
+
 ## Features
 
-**Editing**
+**For coding agents**
+- MCP tools that Orca hands to the agents it starts: `java_definition`, `java_references`, `java_callers`, `java_implementations`, `java_hover`, `java_outline`, `java_symbols`, `java_problems`, `java_api_changes` and more.
+- `orca-java`, the same queries as a command for agents in Orca's terminals. Answers come from the language server, with unsaved changes in Java editor tabs included; a file an agent just wrote is picked up before the answer.
+- Copy a location, a file's problems, failed tests or program output as text for an agent; list the public API changes since the last commit.
+- After Claude Code edits a `.java` file in an Orca terminal, the compile errors it introduced are shown to it (see Known limitations).
+
+**Editing** (in the Java editor)
 - Completion, diagnostics as you type, hover with Javadoc, signature help, inlay hints for parameter names.
 - Go to definition, references, implementations, type definition; peek; call and type hierarchy; outline, breadcrumbs, symbol search across the project (Shift+Alt+T or double Shift).
 - Library and JDK sources: attached sources, or decompiled when there are none.
@@ -32,12 +44,6 @@ Java editing in [Orca](https://github.com/stablyai/orca), powered by Eclipse JDT
 - Maven and Gradle projects, several in one workspace; each module builds with the JDK its Java version needs, found on your machine. If none is new enough, the status bar offers to download Eclipse Temurin.
 - A project view with modules, source folders and the libraries your build resolved, and which dependency brings each one in.
 - Reads the project's `.vscode/settings.json` (the `java.*` keys), `.editorconfig` and IntelliJ's shared code style, so you share settings with colleagues on other editors.
-
-**For coding agents**
-- `orca-java`, a command for agents in Orca's terminals: definitions, references, callers, implementations, sub- and supertypes, hover, outline, symbols, compile problems and public API changes, answered by the editor's language server, unsaved changes included.
-- The same queries as MCP tools (`java_definition`, `java_references`, `java_callers`, `java_problems`, `java_api_changes` and more) that Orca hands to the agents it starts.
-- Copy a location, a file's problems, failed tests or program output as text for an agent; list the public API changes since the last commit.
-- After Claude Code edits a `.java` file in an Orca terminal, the compile errors it introduced are shown to it (see Known limitations).
 
 ![Paused at a breakpoint, with the variables of the current frame](assets/screenshots/debug.png)
 
@@ -61,17 +67,18 @@ In a terminal where the `orca` CLI is available:
 orca plugin install xclas721/orca-java-plugin
 ```
 
-Orca lists what the plugin needs (it runs a worker that starts the language server) and prints the same command with `--approve <fingerprint>`; run that to install. Without a version Orca installs the newest release; to pin one, add it, for example `xclas721/orca-java-plugin@v0.1.5`. Update with `orca plugin update`.
+Orca lists what the plugin needs (it runs a worker that starts the language servers and stays running while the plugin is enabled, so agents can ask at any time) and prints the same command with `--approve <fingerprint>`; run that to install. Without a version Orca installs the newest release; to pin one, add it, for example `xclas721/orca-java-plugin@v0.1.6`. Update with `orca plugin update`.
 
 Requirements: Orca 1.4.280 or newer; Windows, macOS or Linux (glibc) on x64 or arm64. The MCP tools need `node` on your `PATH`.
 
 ## Getting started
 
-1. Open a folder with a Maven or Gradle project in Orca and open any `.java` file. Brewhale is the default editor for `.java`; to use Orca's own editor in a tab, switch it back to Source.
-2. Brewhale asks whether you trust the workspace. Full features import the Maven or Gradle build, which runs the project's build scripts, as running `mvn` or `gradle` there would. Until you trust it, the project runs in lightweight mode (syntax-level features; nothing from the project runs, and its `.vscode/settings.json` and its own Lombok are not used). Change it later with **🛡 Not trusted** in the status bar, or **Java: Trust or Distrust This Workspace…**.
-3. The first time, the plugin downloads a pinned JDT LS, a Java runtime for it, Lombok, java-debug and the test runner (about 140 MB, each checked against its SHA-256) into `%LOCALAPPDATA%\orca-java` (Windows), `~/Library/Caches/orca-java` (macOS) or `~/.cache/orca-java` (Linux). Your project still builds with your own JDK.
-4. The status bar shows the language server's state; click it for Restart, Clean Workspace, Reload Projects, Show Runtime Info and trust. **▶ Run** opens the run menu, and the project's error and warning counts open the problems panel.
-5. More commands are in the editor's context menu, including its **Command Palette** (F1 inside the editor is taken by Orca). To let agents use `orca-java`, run **Java: Copy Agent Instructions** and paste the text into your project's `CLAUDE.md` or `AGENTS.md`.
+1. Open a folder with a Maven or Gradle project in Orca. Agents you start there can use the `java_*` MCP tools right away; nothing else is needed.
+2. Trust the workspace so that its build is imported: run **Java: Trust Current Workspace** from Orca's command palette, or answer the question the Java editor asks the first time you open it. Importing runs the project's build scripts, as running `mvn` or `gradle` there would. Until you trust it, the project runs in lightweight mode (syntax-level answers; nothing from the project runs, and its `.vscode/settings.json` and its own Lombok are not used), and agents are told so. Undo it with **Java: Stop Trusting Current Workspace**, or **🛡** in the Java editor's status bar.
+3. To read, run or debug code yourself, open a `.java` file and switch the tab's view to **Java (JDT LS)**.
+4. The first time a language server is needed, the plugin downloads a pinned JDT LS, a Java runtime for it, Lombok, java-debug and the test runner (about 140 MB, each checked against its SHA-256) into `%LOCALAPPDATA%\orca-java` (Windows), `~/Library/Caches/orca-java` (macOS) or `~/.cache/orca-java` (Linux). Your project still builds with your own JDK.
+5. In the Java editor, its status bar shows the language server's state; click it for Restart, Clean Workspace, Reload Projects, Show Runtime Info and trust. **▶ Run** opens the run menu, and the project's error and warning counts open the problems panel.
+6. More commands are in the editor's context menu, including its **Command Palette** (F1 inside the editor is taken by Orca). To let agents in plain terminals use `orca-java`, run **Java: Copy Agent Instructions** and paste the text into your project's `CLAUDE.md` or `AGENTS.md`.
 
 | | Keys |
 | --- | --- |
@@ -135,15 +142,21 @@ How it works, every setting and the test suites are described (in Traditional Ch
 
 ## 中文說明
 
-讓 Orca 能好好寫 Java：用 Eclipse JDT LS。打開 `.java` 就有補全、錯誤標記、跳轉、重構、執行、除錯、測試，支援 Maven、Gradle、Lombok；Orca 裡的 coding agent 也能向同一個語言伺服器查詢，拿到和編輯器一樣的答案。
+給 Orca 的 coding agent，以及檢查 agent 成果的人用的 Java 支援，底層是 Eclipse JDT LS。agent 不用再拿 grep 猜：方法定義在哪、誰呼叫它、哪裡編譯不過，直接問語言伺服器。你要細看時，把 `.java` 分頁切到 Java 編輯器，就有補全、重構、執行、除錯、測試和涵蓋率，支援 Maven、Gradle、Lombok。
+
+### 運作方式
+
+- **平常只服務 agent。** `.java` 用 Orca 自己的 Source 編輯器開。agent 透過 MCP 工具或 `orca-java` 指令問到某個專案時，Brewhale 才在背景啟動那個專案的語言伺服器，就緒後回答；第一次可能要一分鐘。10 分鐘沒人問、也沒有 Java 分頁開著，就自動關掉，所以好幾個 worktree 各有 agent 也不會各佔一個。
+- **需要時才打開編輯器。** 把 `.java` 分頁的檢視切成 **Java (JDT LS)**，才出現完整的編輯器，以及裡面的執行、除錯、測試、涵蓋率和專案檢視。用完切回 Source 就好。
+- **Orca 狀態列的「Java」** 顯示有哪些語言伺服器在跑、哪些只給 agent 用；有專案還沒信任時會變成警告色。
 
 ### 功能
 
-- **編輯**：補全、即時錯誤、hover 與 Javadoc、參數提示、inlay hints；跳到定義、參考、實作、呼叫與型別階層、大綱、麵包屑、全專案符號搜尋；函式庫與 JDK 原始碼（沒有原始碼就反編譯）；照建置宣告的 Lombok 版本，大綱也列出 Lombok 產生的成員；quick fix、整理匯入、格式化，可在存檔時做（也可只格式化改過的行）。
+- **給 coding agent**：Orca 交給它啟動的 agent 的 MCP 工具（`java_definition`、`java_references`、`java_callers`、`java_problems`、`java_api_changes`…）；終端機裡的 agent 用 `orca-java` 指令做同樣的查詢：定義、參考、呼叫者、實作、子型別與父型別、hover、大綱、符號、編譯問題、對外介面的變更，Java 分頁裡沒存的修改也算在內，agent 剛寫好的檔案也會先讀進去再回答；把位置、問題、失敗的測試、程式輸出複製給 agent；Claude Code 在 Orca 終端機改了 `.java` 之後，告訴它新增的編譯錯誤（見已知限制）。
+- **編輯**（在 Java 編輯器裡）：補全、即時錯誤、hover 與 Javadoc、參數提示、inlay hints；跳到定義、參考、實作、呼叫與型別階層、大綱、麵包屑、全專案符號搜尋；函式庫與 JDK 原始碼（沒有原始碼就反編譯）；照建置宣告的 Lombok 版本，大綱也列出 Lombok 產生的成員；quick fix、整理匯入、格式化，可在存檔時做（也可只格式化改過的行）。
 - **重構與產生程式碼**：跨檔重新命名、Extract 系列、Inline、Change Signature、Extract Interface、Introduce Parameter、Move；產生 getter／setter、建構子、`hashCode`／`equals`、`toString`、覆寫與實作方法。
 - **執行、除錯、測試**：main 方法與測試上的 Run | Debug；`.vscode/launch.json`、程式與 VM 參數、attach；條件式、命中次數、logpoint 中斷點，例外時停下，可改值的變數與主控台求值；Hot Code Replace；JUnit 4／5／6、TestNG，預期／實際值、涵蓋率、重複執行找出時好時壞的測試；在 Orca 終端機跑 Maven／Gradle 目標和 CI 的指令。
 - **專案與 JDK**：一個工作區多個專案，每個模組用它需要的 JDK（自動找電腦上的），沒有夠新的就在狀態列問要不要下載 Eclipse Temurin；專案檢視列出模組、原始碼資料夾和建置解析出的函式庫；讀專案的 `.vscode/settings.json`（`java.*`）、`.editorconfig` 和 IntelliJ 共用的程式碼風格。
-- **給 coding agent**：終端機裡的 agent 用 `orca-java` 指令查定義、參考、呼叫者、實作、子型別與父型別、hover、大綱、符號、編譯問題、對外介面的變更，分頁裡沒存的修改也算在內；同樣的查詢也是 Orca 交給它啟動的 agent 的 MCP 工具（`java_definition`、`java_callers`、`java_problems`…）；把位置、問題、失敗的測試、程式輸出複製給 agent；Claude Code 在 Orca 終端機改了 `.java` 之後，告訴它新增的編譯錯誤（見已知限制）。
 
 ### 安裝
 
@@ -153,17 +166,18 @@ How it works, every setting and the test suites are described (in Traditional Ch
 orca plugin install xclas721/orca-java-plugin
 ```
 
-Orca 會列出插件需要的權限（它會執行 worker 來啟動語言伺服器），並印出加上 `--approve <fingerprint>` 的同一個指令，執行那行就會安裝。沒指定版本時裝最新版；要固定版本就加上去，例如 `xclas721/orca-java-plugin@v0.1.5`。更新用 `orca plugin update`。
+Orca 會列出插件需要的權限（它會執行 worker 來啟動語言伺服器，插件啟用期間 worker 一直執行，agent 才隨時問得到），並印出加上 `--approve <fingerprint>` 的同一個指令，執行那行就會安裝。沒指定版本時裝最新版；要固定版本就加上去，例如 `xclas721/orca-java-plugin@v0.1.6`。更新用 `orca plugin update`。
 
 需求：Orca 1.4.280 以上；Windows、macOS、Linux（glibc），x64 或 arm64。MCP 工具需要 PATH 上有 `node`。
 
 ### 開始使用
 
-1. 在 Orca 打開含 Maven 或 Gradle 專案的資料夾，開任何 `.java` 檔。Brewhale 是 `.java` 的預設編輯器；某個分頁要用 Orca 原本的編輯器，就把它切回 Source。
-2. Brewhale 會問你信不信任這個工作區。完整功能會匯入 Maven 或 Gradle 建置，這會執行專案的建置腳本，跟在那裡跑 `mvn` 或 `gradle` 一樣。信任之前，專案用輕量模式（語法層級的功能；不會執行專案裡的任何東西，也不用它的 `.vscode/settings.json` 和它自己的 Lombok）。之後可以用狀態列的 **🛡 未信任**，或 **Java：信任／不信任這個工作區…** 改。
-3. 第一次會下載固定版本的 JDT LS、執行它用的 Java、Lombok、java-debug 和測試執行器（約 140 MB，每個都比對 SHA-256），放在 `%LOCALAPPDATA%\orca-java`（Windows）、`~/Library/Caches/orca-java`（macOS）或 `~/.cache/orca-java`（Linux）。專案仍然用你自己的 JDK 編譯。
-4. 狀態列顯示語言伺服器的狀態，點下去有重新啟動、清除工作資料、重新載入專案設定、執行環境資訊和信任設定；**▶ 執行**是執行選單；專案的錯誤與警告數量點了開問題面板。
-5. 其他指令在編輯器的右鍵選單，包括裡面的 **命令選擇區**（編輯器裡的 F1 會先被 Orca 攔下）。要讓 agent 用 `orca-java`，執行 **Java：複製給 agent 的說明**，貼進專案的 `CLAUDE.md` 或 `AGENTS.md`。
+1. 在 Orca 打開含 Maven 或 Gradle 專案的資料夾。在那裡啟動的 agent 馬上就能用 `java_*` MCP 工具，不用其他設定。
+2. 信任這個工作區，它的建置才會被匯入：從 Orca 命令面板執行 **Java: Trust Current Workspace**，或在第一次打開 Java 編輯器時回答它的詢問。匯入會執行專案的建置腳本，跟在那裡跑 `mvn` 或 `gradle` 一樣。信任之前，專案用輕量模式（語法層級的回答；不會執行專案裡的任何東西，也不用它的 `.vscode/settings.json` 和它自己的 Lombok），agent 也會被告知。要取消，用 **Java: Stop Trusting Current Workspace**，或 Java 編輯器狀態列的 **🛡**。
+3. 要自己看程式、執行或除錯時，打開 `.java` 檔，把分頁的檢視切成 **Java (JDT LS)**。
+4. 第一次需要語言伺服器時，會下載固定版本的 JDT LS、執行它用的 Java、Lombok、java-debug 和測試執行器（約 140 MB，每個都比對 SHA-256），放在 `%LOCALAPPDATA%\orca-java`（Windows）、`~/Library/Caches/orca-java`（macOS）或 `~/.cache/orca-java`（Linux）。專案仍然用你自己的 JDK 編譯。
+5. Java 編輯器的狀態列顯示語言伺服器的狀態，點下去有重新啟動、清除工作資料、重新載入專案設定、執行環境資訊和信任設定；**▶ 執行**是執行選單；專案的錯誤與警告數量點了開問題面板。
+6. 其他指令在編輯器的右鍵選單，包括裡面的 **命令選擇區**（編輯器裡的 F1 會先被 Orca 攔下）。要讓一般終端機裡的 agent 用 `orca-java`，執行 **Java：複製給 agent 的說明**，貼進專案的 `CLAUDE.md` 或 `AGENTS.md`。
 
 插件設定在 Orca 設定裡的插件底下：JDK、Lombok、formatter、存檔動作、null 分析、Code Lens、下載用的 proxy、離線時用自己的 JDT LS、語言伺服器記憶體，以及 **Display language**（英文或繁體中文，預設跟 Orca）。
 

@@ -118,6 +118,7 @@ export type Settings = JavaPluginSettings & {
   javaRuntimes?: string
   hotCodeReplace?: string
   agentQueries?: boolean
+  language?: string
   detectJdks?: boolean
   autoDownload?: boolean
   downloadProxy?: string

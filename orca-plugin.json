@@ -3,8 +3,8 @@
   "id": "brewhale",
   "publisher": "xclas721",
   "name": "Brewhale — Java for Orca",
-  "version": "0.1.5",
-  "description": "Java in Orca on Eclipse JDT LS: completion, diagnostics, navigation, refactoring, run, debug and tests, with Maven, Gradle and Lombok. Coding agents can ask the same language server through a command and MCP tools.",
+  "version": "0.1.6",
+  "description": "Java for Orca's coding agents and the people who check their work. Agents ask Eclipse JDT LS through MCP tools and a command (definitions, callers, references, compile errors), and a project's server starts only when asked. Switch a .java tab to the Java view when you want the full editor: completion, refactoring, run, debug, tests and coverage, with Maven, Gradle and Lombok.",
   "author": {
     "name": "xclas721",
     "url": "https://github.com/xclas721"
@@ -62,7 +62,7 @@
           ".java"
         ],
         "entry": "dist/editor.html",
-        "priority": "default",
+        "priority": "option",
         "frame": "isolated"
       }
     ],
@@ -312,7 +312,7 @@
       {
         "key": "agentQueries",
         "title": "Let agents ask the language server",
-        "description": "Serve definitions, references, callers, problems and outlines to the orca-java command that agents in Orca terminals can run (only on this machine, 127.0.0.1, with a token only you can read). Java: Copy Agent Instructions puts how to use it on the clipboard.",
+        "description": "Answer agents' questions about Java code: definitions, references, callers, problems and outlines, through the java_* MCP tools and the orca-java command (only on this machine, 127.0.0.1, with a token only you can read). The first question about a project starts its language server; it stops after 10 minutes without questions or open Java tabs.",
         "type": "boolean",
         "default": true
       },
@@ -332,6 +332,25 @@
       {
         "id": "runtimeInfo",
         "title": "Java: Show Runtime Info"
+      },
+      {
+        "id": "trustWorkspace",
+        "title": "Java: Trust Current Workspace",
+        "when": "workspace"
+      },
+      {
+        "id": "untrustWorkspace",
+        "title": "Java: Stop Trusting Current Workspace",
+        "when": "workspace"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "java",
+        "text": "Java",
+        "icon": "code",
+        "tooltip": "Brewhale: Java language servers for agents and the Java editor",
+        "command": "runtimeInfo"
       }
     ],
     "hooks": [
@@ -351,7 +370,7 @@
         "command": "node",
         "args": [
           "-e",
-          "const p=require('path'),o=require('os'),u=require('url'),f=require('fs'),e=process.env;const d=e.ORCA_JAVA_AGENT_DIR||p.join(process.platform==='win32'?(e.LOCALAPPDATA||p.join(o.homedir(),'AppData','Local')):process.platform==='darwin'?p.join(o.homedir(),'Library','Caches'):(e.XDG_CACHE_HOME||p.join(o.homedir(),'.cache')),'orca-java','agent');const s=p.join(d,'mcp.mjs');if(!f.existsSync(s)){console.error('orca-java: open a Java file in Orca once so the Java plugin can set up its tools');process.exit(1)}import(u.pathToFileURL(s).href)"
+          "const p=require('path'),o=require('os'),u=require('url'),f=require('fs'),e=process.env;const d=e.ORCA_JAVA_AGENT_DIR||p.join(process.platform==='win32'?(e.LOCALAPPDATA||p.join(o.homedir(),'AppData','Local')):process.platform==='darwin'?p.join(o.homedir(),'Library','Caches'):(e.XDG_CACHE_HOME||p.join(o.homedir(),'.cache')),'orca-java','agent');const s=p.join(d,'mcp.mjs');if(!f.existsSync(s)){console.error('orca-java: the Java plugin has not set up its tools yet: open Orca and check that Brewhale is enabled');process.exit(1)}import(u.pathToFileURL(s).href)"
         ]
       }
     ]

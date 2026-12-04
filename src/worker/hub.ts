@@ -127,9 +127,12 @@ export class Hub {
   limits(): string | null {
     if (!this.runtime?.lightweight) return null
     return this.runtime.untrusted
-      ? 'Note: the person has not trusted this project in Orca, so its language server runs in lightweight mode (no build import): no type errors, and references, callers and types are only found within the sources. They can trust it from the Java status bar in Orca.'
+      ? 'Note: the person has not trusted this project in Orca, so its language server runs in lightweight mode (no build import): no type errors, and references, callers and types are only found within the sources. They can trust it with "Java: Trust Current Workspace" in Orca\'s command palette.'
       : 'Note: the language server runs in lightweight mode (the launchMode setting): no build import, so no type errors, and answers come from the sources alone.'
   }
+  /** The client capabilities an agent's question started this server with (no tab yet), as JSON. */
+  private agentCapabilities: string | null = null
+  private readonly readyWaiters: Array<(ready: boolean) => void> = []
   private watcher: FSWatcher | null = null
   private readonly fileChanges = new Map<string, number>()
   private fileTimer: ReturnType<typeof setTimeout> | null = null
@@ -144,6 +147,12 @@ export class Hub {
   onOpenFile: (file: string) => void = () => {}
   /** Java sources were saved or changed on disk (JDT LS does not compile files open in a tab by itself then). */
   onSourcesChanged: () => void = () => {}
+  /** A tab's LSP client said what it supports (kept for servers that agents start without a tab). */
+  onClientCapabilities: (capabilities: unknown) => void = () => {}
+  /** A tab's client supports other things than an agent-started server was given: restart it for the tab. */
+  onCapabilitiesDiffer: () => void = () => {}
+  /** The status text or state changed. */
+  onStatus: () => void = () => {}
 
   /**
    * `prepare` resolves how to launch JDT LS for this root (downloading it on first use) and
@@ -210,6 +219,60 @@ export class Hub {
 
   get alive(): boolean {
     return !this.dead
+  }
+
+  /** JDT LS has been launched (or is being prepared), by a tab or by an agent's question. */
+  get started(): boolean {
+    return this.initStarted
+  }
+
+  /** The server has finished starting (it may still be building in the background). */
+  get ready(): boolean {
+    return this.everReady && !this.dead
+  }
+
+  /** Runs in lightweight mode because the person has not trusted the project. */
+  get untrusted(): boolean {
+    return !!this.runtime?.untrusted
+  }
+
+  get statusText(): string {
+    return this.status.text
+  }
+
+  /**
+   * Starts JDT LS without a tab, for an agent's question, with the capabilities of the tabs' client
+   * (remembered from an earlier tab). A tab that later attaches with other capabilities restarts it.
+   */
+  startForAgents(capabilities: unknown): void {
+    this.idleSince = Date.now()
+    if (this.initStarted || this.dead) return
+    this.initStarted = true
+    this.agentCapabilities = JSON.stringify(capabilities ?? {})
+    void this.start(capabilities ?? {})
+  }
+
+  /** Resolves true once the server is ready, false if it stops or `timeoutMs` passes first. */
+  whenReady(timeoutMs: number): Promise<boolean> {
+    if (this.dead) return Promise.resolve(false)
+    if (this.everReady) return Promise.resolve(true)
+    return new Promise((resolve) => {
+      const done = (ready: boolean) => {
+        clearTimeout(timer)
+        resolve(ready)
+      }
+      const timer = setTimeout(() => {
+        const at = this.readyWaiters.indexOf(done)
+        if (at >= 0) this.readyWaiters.splice(at, 1)
+        resolve(false)
+      }, timeoutMs)
+      this.readyWaiters.push(done)
+    })
+  }
+
+  private flushReady(): void {
+    const ready = this.everReady && !this.dead
+    for (const waiter of this.readyWaiters.splice(0)) waiter(ready)
   }
 
   get panelCount(): number {
@@ -489,13 +552,23 @@ export class Hub {
   }
 
   private onInitialize(panel: Panel, message: LspMessage): void {
+    const capabilities = message.params?.capabilities ?? {}
+    this.onClientCapabilities(capabilities)
+    if (this.agentCapabilities !== null && this.agentCapabilities !== JSON.stringify(capabilities)) {
+      // Started for an agent with what an earlier tab supported (or a default): this tab's client
+      // differs, and JDT LS shapes completions and code actions by it. Restart for the tab, once.
+      this.agentCapabilities = null
+      this.log(`[hub] a tab's client differs from the one the server for ${this.root} was started with: restarting`)
+      this.onCapabilitiesDiffer()
+      return
+    }
     const reply = (answer: Omit<LspMessage, 'id' | 'jsonrpc'>) => this.enqueue(panel, { jsonrpc: '2.0', id: message.id, ...answer })
     if (this.initResult) return reply({ result: this.initResult })
     if (this.initError) return reply({ error: this.initError })
     this.initWaiters.push(reply)
     if (this.initStarted) return
     this.initStarted = true
-    void this.start(message.params?.capabilities ?? {})
+    void this.start(capabilities)
   }
 
   private async start(clientCapabilities: any): Promise<void> {
@@ -510,6 +583,7 @@ export class Hub {
       this.dead = true
       this.setStatus({ text: message, state: 'error' })
       this.finishInit(null, { code: -32099, message })
+      this.flushReady()
       this.onDead()
       return
     }
@@ -536,6 +610,7 @@ export class Hub {
       }
       this.pending.clear()
       if (!this.initResult) this.finishInit(null, { code: -32099, message: t(M.failedToStart) })
+      this.flushReady()
       this.onDead()
     }
     const capabilities = withoutDynamicRegistration(clientCapabilities)
@@ -911,6 +986,8 @@ export class Hub {
     if (status.text === this.status.text && status.state === this.status.state) return
     this.status = status
     for (const panel of this.panels.values()) this.enqueueStatus(panel)
+    if (status.state === 'ready') this.flushReady()
+    this.onStatus()
   }
 
   private enqueueStatus(panel: Panel): void {
@@ -1088,8 +1165,10 @@ export class Hub {
     if (this.settingsTimer) clearTimeout(this.settingsTimer)
     if (this.dead || !this.proc) {
       this.dead = true
+      this.flushReady()
       return
     }
+    this.flushReady()
     const proc = this.proc
     const id = this.nextId++
     this.pending.set(id, { panel: null, id: null, method: 'shutdown' })
@@ -1097,6 +1176,27 @@ export class Hub {
     setTimeout(() => proc.send({ jsonrpc: '2.0', method: 'exit' }), 1000).unref?.()
     setTimeout(() => proc.kill(), 4000).unref?.()
   }
+}
+
+/**
+ * What a server started for an agent says its client supports when no tab has opened yet: enough for
+ * the agents' questions (Markdown hovers, nested outlines, diagnostics). The first tab to attach
+ * brings the editor's real capabilities, which are kept for the next start.
+ */
+export const DEFAULT_CLIENT_CAPABILITIES = {
+  textDocument: {
+    synchronization: { didSave: true },
+    hover: { contentFormat: ['markdown', 'plaintext'] },
+    definition: { linkSupport: true },
+    typeDefinition: { linkSupport: true },
+    implementation: { linkSupport: true },
+    references: {},
+    documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+    publishDiagnostics: { relatedInformation: true, tagSupport: { valueSet: [1, 2] } },
+    callHierarchy: {},
+    typeHierarchy: {},
+  },
+  workspace: { symbol: {} },
 }
 
 /** Static registration only: dynamic registrations would reach whichever tab happened to ask. */

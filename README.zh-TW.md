@@ -1,6 +1,22 @@
 # Brewhale — Java for Orca
 
-發行者：xclas721。Orca 的 `.java` 自訂編輯器：Monaco 編輯器 + Eclipse JDT LS，提供補全、hover、錯誤標記、跳轉、重構、執行／除錯與測試。
+發行者：xclas721。給 Orca 的 coding agent，以及檢查 agent 成果的人用的 Java 支援，底層是 Eclipse JDT LS。
+平常只在背景回答 agent 的問題；人需要時，把 `.java` 分頁切到 Java 檢視，才出現完整的編輯器（Monaco：補全、hover、錯誤標記、跳轉、重構、執行／除錯與測試）。
+
+## 平常只服務 agent，需要時才開編輯器
+
+Orca 是 ADE：程式大多是 agent 寫的，人主要是看、跑、驗證。所以插件分成兩層：
+
+- **平常（預設）**：不搶開 Java 檔，`.java` 用 Orca 自己的 Source 編輯器開。agent 透過 MCP 工具（`java_*`）或 `orca-java` 指令問到某個專案時，
+  worker 才在背景替那個專案啟動 JDT LS（`src/worker/main.ts` 的 `agentHub`），等它就緒再回答；第一次可能要一分鐘，
+  超過 90 秒還沒好就先回「還在啟動，等一下再問」。10 分鐘沒人問、也沒有 Java 分頁開著，就自動關掉（每個約佔 1 GB 記憶體），
+  所以好幾個 worktree 各有 agent 也不會一直佔著。
+- **人需要時**：在 `.java` 分頁的檢視切換把 **Java (JDT LS)** 打開（manifest 的 `customEditors.priority` 是 `option`），
+  才出現完整的編輯器和裡面的執行、除錯、測試、涵蓋率、專案檢視。不用了切回 Source 就好，語言伺服器回到只服務 agent。
+- **狀態列的「Java」**（`contributes.statusBarItems`）：顯示有幾個語言伺服器在跑、哪些只給 agent 用，有專案還沒信任時變成警告色；點它看 runtime 資訊。
+  有這個項目，Orca 會讓 worker 在插件啟用期間一直執行，agent 才隨時問得到（不然 worker 閒置會被 Orca 停掉）。
+- agent 啟動的伺服器沒有分頁可以問它支援什麼，所以用上次 Java 分頁的 LSP client 能力（記在 agent 資料夾的 `client-capabilities.json`），
+  從沒開過分頁就用一組基本的。之後有人打開 Java 編輯器、能力不一樣時，那個伺服器會重啟一次（工作資料保留，不用重新匯入）。
 
 ## 架構
 
@@ -36,7 +52,7 @@
 （各檔案開頭的 `const M = messages({ … })`，用 `t(M.xxx, 參數)` 取用），少一種就過不了型別檢查。
 預設跟 Orca 的介面語言（中文系一律繁中，其他英文），插件設定 **Display language** 可以強制指定。
 Monaco 自己的選單、尋找框等用它內建的 zh-tw 語言包（`dist/nls.zh-tw.js`，要在 Monaco 載入前就位，所以進入點是 `src/editor/boot.ts`）。
-worker 的語言由分頁 attach 時帶過去，並記在 `state/locale`；worker 的文字一律在產生當下才翻譯，不放在模組層級的常數。
+worker 的語言由分頁 attach 時帶過去，並記在 `state/locale`；**Display language** 設成英文或繁中時 worker 直接用（狀態列在還沒開過分頁時也要說話）；worker 的文字一律在產生當下才翻譯，不放在模組層級的常數。
 診斷、quick fix、重構名稱、進度是 JDT LS 送來的，維持英文；manifest 的設定標題與說明也只有英文（Orca 的 manifest 沒有在地化欄位）。
 
 **主題**：跟著 Orca 目前的主題，不管是哪個主題插件（`src/editor/theme.ts`）。Orca 給插件 frame 的是 `--orca-*` 變數
@@ -68,7 +84,7 @@ Ctrl+K 組合鍵也因此不能用）、Ctrl+L、Ctrl+P、Ctrl+N、Ctrl+B、Ctrl
 
 ## JDT LS、Java 與 Lombok
 
-插件綁定一組固定版本（`src/worker/components.ts`），第一次開 `.java` 時自動下載：
+插件綁定一組固定版本（`src/worker/components.ts`），第一次需要語言伺服器時（agent 問到專案，或打開 Java 編輯器）自動下載：
 
 | 元件 | 版本 | 用途 |
 | --- | --- | --- |
@@ -114,12 +130,13 @@ Lombok 改的是編譯器的 AST，JDT LS 的大綱看不到，所以由 `src/wo
 
 ## 專案信任
 
-匯入 Maven／Gradle 專案會執行專案的建置腳本（`build.gradle`、pom 指定的 plugin），所以第一次在某個工作區開 `.java` 時，
+匯入 Maven／Gradle 專案會執行專案的建置腳本（`build.gradle`、pom 指定的 plugin），所以第一次在某個工作區打開 Java 編輯器時，
 編輯器會問信不信任（`src/worker/trust.ts`，以 Orca 工作區資料夾為單位，涵蓋底下所有專案，記在狀態資料夾的 `state/trust.json`）。
 信任之前（包括不回答），專案只開輕量模式的語法伺服器：不匯入建置、不讀專案的 `.vscode/settings.json`、Lombok 只用內附的版本
 （專案宣告的版本是從 Maven／Gradle 快取拿的，不信任的建置可能把任何 jar 放在 Lombok 的名字底下，而它會以 `-javaagent` 跑在 JDT LS 裡）。
-狀態列的 **🛡 未信任** 和語言伺服器選單的 **Java：信任／不信任這個工作區…** 可以改；改了之後那個工作區的語言伺服器會重啟。
-agent 查到不信任的專案時，回答最後會附一行說明它是輕量模式。
+狀態列的 **🛡 未信任** 和語言伺服器選單的 **Java：信任／不信任這個工作區…** 可以改；
+沒開 Java 編輯器時，用 Orca 命令面板的 **Java: Trust Current Workspace**／**Java: Stop Trusting Current Workspace**（對目前選取的工作區）。
+改了之後那個工作區的語言伺服器會重啟。agent 查到不信任的專案時，回答最後會附一行說明它是輕量模式、要怎麼信任；Orca 狀態列的「Java」也會變成警告色。
 
 ## Java 設定
 
@@ -235,12 +252,12 @@ References／Implementations Code Lens 點了會開 peek。
   所以宣告的是 `node -e <一小段啟動程式>`，由它到狀態資料夾找 worker 寫好的 `mcp.mjs`；需要 PATH 上有 `node`。
   從一個放了好幾個專案的資料夾（例如 repo 根目錄）問 `problems`、`symbols`、`api-changes`，會把底下每個專案都算進去。
   只讀不改；只聽 `127.0.0.1`，要帶 token（`endpoint.json`，在只有你讀得到的資料夾），Host 不對或不是 JSON 的請求一律 404，
-  所以網頁打不進來。不要的話關掉設定 **Let agents ask the language server**。要有分頁開著那個專案（語言伺服器在跑）才答得出來。
+  所以網頁打不進來。不要的話關掉設定 **Let agents ask the language server**。不用開分頁：問到的專案沒有語言伺服器就先替它啟動（見最上面「平常只服務 agent」）。
   路徑以 Orca workspace 為基準，也就是 agent 工作的資料夾；內容一律英文。
   分頁寫不進剪貼簿時，改由 worker 用系統指令寫（Windows 的 `Set-Clipboard`、macOS 的 `pbcopy`、Linux 的 `wl-copy`／`xclip`／`xsel`）。
 - **告訴 agent 編譯錯誤**（設定 `agentDiagnostics`，預設開）：Orca 終端機裡的 Claude Code 改了 `.java` 之後，
   如果專案多了新的編譯錯誤，就攔下它的下一個工具呼叫一次，把錯誤當成理由給它看；再呼叫一次就照常執行。
-  只算這次修改新增的錯誤（包括其他檔案因此壞掉的），修改前就有的不算。專案要有 Java 分頁開著（語言伺服器才在跑）。
+  只算這次修改新增的錯誤（包括其他檔案因此壞掉的），修改前就有的不算。專案的語言伺服器要在跑（有 Java 分頁開著，或 agent 最近 10 分鐘內問過它）。
 
   **已知問題：Windows 上目前沒有效果。** Orca 1.4.286／1.4.287 的 Windows hook 程式 `orca-agent-hook.exe`
   不等插件的決定，一律回 `{}` 給 Claude Code：插件收得到事件、也算出錯誤並回了拒絕，但 agent 照樣執行。
@@ -258,7 +275,8 @@ References／Implementations Code Lens 點了會開 peek。
   不用重啟。改了建置檔它本來就會自己重讀；這是在它沒跟上時用的，再不行才清除工作資料。
 - **Java: Show Runtime Info**：JDT LS、執行它的 Java、Lombok（以及為什麼選這個版本）、專案 JDK、工作資料位置，以及每個專案用的框架和版本（Spring Boot、JUnit、Lombok… 從建置解析出的 classpath 認出來）。Enter 複製全部。
 
-Orca 的指令面板另外有 **Java: Restart Language Servers**（全部專案）和 **Java: Show Runtime Info**。
+Orca 的指令面板另外有 **Java: Restart Language Servers**（全部專案）、**Java: Show Runtime Info**（也是點狀態列「Java」的動作），
+以及 **Java: Trust Current Workspace**／**Java: Stop Trusting Current Workspace**。
 
 ## 建置與開發
 
@@ -290,7 +308,7 @@ orca plugin logs xclas721.brewhale
   測 initialize、診斷（含 Lombok）、補全、定義、hover、參考、函式庫原始碼、workspace/symbol、呼叫／型別階層、大綱、
   Source Action 與 client 端指令、Change Signature／Extract Interface／Move、Code Lens、`.vscode/settings.json`、
   執行、除錯（中斷點、變數、求值、單步）、JUnit（通過、略過、失敗的預期／實際值）、跨檔 rename、重啟、清除、
-  改設定自動重啟、輕量模式、專案信任、條件式與例外狀況中斷點、多執行緒、類別改名、多個 worktree 同時開、agent 在硬碟上改檔之後的反應、Lombok 大綱、launch.json、帶參數執行、命中次數、同時執行多個程式、attach、專案檢視、Hot Code Replace、重複執行測試、涵蓋率、跳到測試、重新載入專案設定、框架辨識、只看改過的行的問題、對外介面的變更、`.editorconfig` 縮排與存檔、agent 的查詢指令與 MCP 伺服器、CI 的 JDK 與指令（共 174 項）。
+  改設定自動重啟、輕量模式、專案信任、條件式與例外狀況中斷點、多執行緒、類別改名、多個 worktree 同時開、agent 在硬碟上改檔之後的反應、Lombok 大綱、launch.json、帶參數執行、命中次數、同時執行多個程式、attach、專案檢視、Hot Code Replace、重複執行測試、涵蓋率、跳到測試、重新載入專案設定、框架辨識、只看改過的行的問題、對外介面的變更、`.editorconfig` 縮排與存檔、agent 的查詢指令與 MCP 伺服器、沒開分頁時替 agent 啟動語言伺服器（含信任命令與狀態列）、CI 的 JDK 與指令（Windows 上共 180 項，其他平台略有不同）。
   `node test/upgrade.mjs --jdtls <新版資料夾>` 可以在改 `components.ts` 之前先測候選版本；
   `--lombok-matrix` 另外用 `~/.m2` 裡每個 Lombok 版本重啟一次，回報哪些還能用。
 - `node test/worker-smoke.mjs <workspaceRoot> <javaFile> <line0:char0,...>`：快速看單一檔案的定義、hover、參考、補全。

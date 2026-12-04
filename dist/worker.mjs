@@ -1,5 +1,5 @@
 // src/worker/main.ts
-import { readFile as readFile3, realpath as realpath4, rm as rm4 } from "node:fs/promises";
+import { readFile as readFile3, realpath as realpath4, rm as rm4, stat as stat2 } from "node:fs/promises";
 import path22 from "node:path";
 import { fileURLToPath as fileURLToPath5, pathToFileURL as pathToFileURL4 } from "node:url";
 
@@ -2389,8 +2389,11 @@ var Hub = class {
   /** For agents (in English): why answers from this server are limited. */
   limits() {
     if (!this.runtime?.lightweight) return null;
-    return this.runtime.untrusted ? "Note: the person has not trusted this project in Orca, so its language server runs in lightweight mode (no build import): no type errors, and references, callers and types are only found within the sources. They can trust it from the Java status bar in Orca." : "Note: the language server runs in lightweight mode (the launchMode setting): no build import, so no type errors, and answers come from the sources alone.";
+    return this.runtime.untrusted ? `Note: the person has not trusted this project in Orca, so its language server runs in lightweight mode (no build import): no type errors, and references, callers and types are only found within the sources. They can trust it with "Java: Trust Current Workspace" in Orca's command palette.` : "Note: the language server runs in lightweight mode (the launchMode setting): no build import, so no type errors, and answers come from the sources alone.";
   }
+  /** The client capabilities an agent's question started this server with (no tab yet), as JSON. */
+  agentCapabilities = null;
+  readyWaiters = [];
   watcher = null;
   fileChanges = /* @__PURE__ */ new Map();
   fileTimer = null;
@@ -2409,6 +2412,15 @@ var Hub = class {
   };
   /** Java sources were saved or changed on disk (JDT LS does not compile files open in a tab by itself then). */
   onSourcesChanged = () => {
+  };
+  /** A tab's LSP client said what it supports (kept for servers that agents start without a tab). */
+  onClientCapabilities = () => {
+  };
+  /** A tab's client supports other things than an agent-started server was given: restart it for the tab. */
+  onCapabilitiesDiffer = () => {
+  };
+  /** The status text or state changed. */
+  onStatus = () => {
   };
   /** How this hub launched JDT LS (null before it did). */
   get launch() {
@@ -2454,6 +2466,53 @@ var Hub = class {
   }
   get alive() {
     return !this.dead;
+  }
+  /** JDT LS has been launched (or is being prepared), by a tab or by an agent's question. */
+  get started() {
+    return this.initStarted;
+  }
+  /** The server has finished starting (it may still be building in the background). */
+  get ready() {
+    return this.everReady && !this.dead;
+  }
+  /** Runs in lightweight mode because the person has not trusted the project. */
+  get untrusted() {
+    return !!this.runtime?.untrusted;
+  }
+  get statusText() {
+    return this.status.text;
+  }
+  /**
+   * Starts JDT LS without a tab, for an agent's question, with the capabilities of the tabs' client
+   * (remembered from an earlier tab). A tab that later attaches with other capabilities restarts it.
+   */
+  startForAgents(capabilities) {
+    this.idleSince = Date.now();
+    if (this.initStarted || this.dead) return;
+    this.initStarted = true;
+    this.agentCapabilities = JSON.stringify(capabilities ?? {});
+    void this.start(capabilities ?? {});
+  }
+  /** Resolves true once the server is ready, false if it stops or `timeoutMs` passes first. */
+  whenReady(timeoutMs) {
+    if (this.dead) return Promise.resolve(false);
+    if (this.everReady) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const done = (ready) => {
+        clearTimeout(timer);
+        resolve(ready);
+      };
+      const timer = setTimeout(() => {
+        const at = this.readyWaiters.indexOf(done);
+        if (at >= 0) this.readyWaiters.splice(at, 1);
+        resolve(false);
+      }, timeoutMs);
+      this.readyWaiters.push(done);
+    });
+  }
+  flushReady() {
+    const ready = this.everReady && !this.dead;
+    for (const waiter of this.readyWaiters.splice(0)) waiter(ready);
   }
   get panelCount() {
     return this.panels.size;
@@ -2696,13 +2755,21 @@ var Hub = class {
     }
   }
   onInitialize(panel, message) {
+    const capabilities = message.params?.capabilities ?? {};
+    this.onClientCapabilities(capabilities);
+    if (this.agentCapabilities !== null && this.agentCapabilities !== JSON.stringify(capabilities)) {
+      this.agentCapabilities = null;
+      this.log(`[hub] a tab's client differs from the one the server for ${this.root} was started with: restarting`);
+      this.onCapabilitiesDiffer();
+      return;
+    }
     const reply = (answer2) => this.enqueue(panel, { jsonrpc: "2.0", id: message.id, ...answer2 });
     if (this.initResult) return reply({ result: this.initResult });
     if (this.initError) return reply({ error: this.initError });
     this.initWaiters.push(reply);
     if (this.initStarted) return;
     this.initStarted = true;
-    void this.start(message.params?.capabilities ?? {});
+    void this.start(capabilities);
   }
   async start(clientCapabilities) {
     let runtime;
@@ -2716,6 +2783,7 @@ var Hub = class {
       this.dead = true;
       this.setStatus({ text: message, state: "error" });
       this.finishInit(null, { code: -32099, message });
+      this.flushReady();
       this.onDead();
       return;
     }
@@ -2742,6 +2810,7 @@ var Hub = class {
       }
       this.pending.clear();
       if (!this.initResult) this.finishInit(null, { code: -32099, message: t(M5.failedToStart) });
+      this.flushReady();
       this.onDead();
     };
     const capabilities = withoutDynamicRegistration(clientCapabilities);
@@ -3087,6 +3156,8 @@ var Hub = class {
     if (status.text === this.status.text && status.state === this.status.state) return;
     this.status = status;
     for (const panel of this.panels.values()) this.enqueueStatus(panel);
+    if (status.state === "ready") this.flushReady();
+    this.onStatus();
   }
   enqueueStatus(panel) {
     panel.queue = panel.queue.filter((message) => message.method !== STATUS);
@@ -3244,8 +3315,10 @@ var Hub = class {
     if (this.settingsTimer) clearTimeout(this.settingsTimer);
     if (this.dead || !this.proc) {
       this.dead = true;
+      this.flushReady();
       return;
     }
+    this.flushReady();
     const proc = this.proc;
     const id = this.nextId++;
     this.pending.set(id, { panel: null, id: null, method: "shutdown" });
@@ -3253,6 +3326,21 @@ var Hub = class {
     setTimeout(() => proc.send({ jsonrpc: "2.0", method: "exit" }), 1e3).unref?.();
     setTimeout(() => proc.kill(), 4e3).unref?.();
   }
+};
+var DEFAULT_CLIENT_CAPABILITIES = {
+  textDocument: {
+    synchronization: { didSave: true },
+    hover: { contentFormat: ["markdown", "plaintext"] },
+    definition: { linkSupport: true },
+    typeDefinition: { linkSupport: true },
+    implementation: { linkSupport: true },
+    references: {},
+    documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+    publishDiagnostics: { relatedInformation: true, tagSupport: { valueSet: [1, 2] } },
+    callHierarchy: {},
+    typeHierarchy: {}
+  },
+  workspace: { symbol: {} }
 };
 function withoutDynamicRegistration(value) {
   if (Array.isArray(value)) return value.map(withoutDynamicRegistration);
@@ -5238,7 +5326,7 @@ function ask(args) {
     try {
       endpoint = JSON.parse(readFileSync(path.join(dir, 'endpoint.json'), 'utf8'))
     } catch {
-      return resolve({ ok: false, text: 'The Orca Java plugin is not running: open Orca and a Java file of this project.' })
+      return resolve({ ok: false, text: 'The Orca Java plugin is not running: open Orca and check that Brewhale is enabled.' })
     }
     const body = JSON.stringify({ token: endpoint.token, cwd: process.cwd(), args })
     const request = http.request(
@@ -5269,7 +5357,7 @@ async function handle(message) {
       protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[VERSIONS.length - 1],
       capabilities: { tools: {} },
       serverInfo: { name: 'orca-java', version: '1' },
-      instructions: 'Answers from the Java language server running in Orca (unsaved editor changes included). Prefer these tools over grep for Java declarations, uses, callers, types and compile errors.',
+      instructions: 'Answers from the Java language server in Orca. The first question about a project starts its server, which can take a minute; unsaved changes in Java editor tabs are included. Prefer these tools over grep for Java declarations, uses, callers, types and compile errors.',
     })
   }
   if (method === 'ping') return reply({})
@@ -5316,7 +5404,8 @@ var USAGE = `orca-java: ask the Java language server running in Orca.
 
 Lines and columns are 1-based. <name> picks the column of that name on the line, e.g.
 src/main/java/demo/Greeter.java:12:greet. Paths are relative to the current folder.
-The answers come from the editor's language server, unsaved changes in Orca's tabs included.`;
+The first question about a project starts its language server in Orca (that can take a minute);
+it stops after 10 minutes without questions. Unsaved changes in Orca's Java editor tabs are included.`;
 var SYMBOL_KINDS = ["", "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum", "interface", "function", "variable", "constant", "string", "number", "boolean", "array", "object", "key", "null", "enum constant", "struct", "event", "operator", "type parameter"];
 var SEVERITY = { 1: "error", 2: "warning", 3: "info", 4: "hint" };
 var KEYWORDS = /* @__PURE__ */ new Set(["public", "protected", "private", "static", "final", "abstract", "synchronized", "native", "default", "void", "return", "new", "class", "interface", "enum", "record", "extends", "implements", "throws", "this", "super", "if", "for", "while", "var", "int", "long", "boolean", "double", "float", "char", "byte", "short"]);
@@ -5397,21 +5486,22 @@ async function answerWith(host, callerCwd, args, used) {
   const [command, ...rest] = args;
   if (!command || command === "help" || command === "--help" || command === "-h") return USAGE;
   const cwd = real(callerCwd);
+  const roots = await host.roots?.() ?? [];
   const resolve = (relative) => {
     const here = path17.resolve(cwd, relative);
     if (existsSync12(here) || path17.isAbsolute(relative)) return real(here);
-    return real((host.roots?.() ?? []).map((root) => path17.resolve(root, relative)).find((p) => existsSync12(p)) ?? here);
+    return real(roots.map((root) => path17.resolve(root, relative)).find((p) => existsSync12(p)) ?? here);
   };
-  const hubOf = (fileOrDir) => {
-    const hub = host.hubFor(fileOrDir);
-    if (!hub) throw new QueryError(`No Java language server is running for ${fileOrDir}. Open a Java file of this project in Orca first.`);
+  const hubOf = async (fileOrDir) => {
+    const hub = await host.hubFor(fileOrDir);
+    if (!hub) throw new QueryError(`No Java project found for ${fileOrDir}: it is not inside a workspace open in Orca.`);
     used.add(hub);
     return hub;
   };
-  const hubsOf = (dir) => {
-    const list = host.hubsFor?.(dir) ?? [];
+  const hubsOf = async (dir) => {
+    const list = await host.hubsFor?.(dir) ?? [];
     list.forEach((hub) => used.add(hub));
-    return list.length ? list : [hubOf(dir)];
+    return list.length ? list : [await hubOf(dir)];
   };
   const settled = async (hub, build = false) => {
     await hub.settle?.(build);
@@ -5421,7 +5511,7 @@ async function answerWith(host, callerCwd, args, used) {
     if (!rest[0]) throw new QueryError(`Usage: orca-java ${command} <file>:<line>[:<column>|:<name>]`);
     const parsed = parseLocation(rest[0], cwd);
     const where = { ...parsed, file: resolve(path17.relative(cwd, parsed.file)) };
-    const hub = await settled(hubOf(where.file));
+    const hub = await settled(await hubOf(where.file));
     const out = new Printer(hub, cwd);
     const text = await out.lineOf(where.file, where.line - 1);
     if (text === void 0) throw new QueryError(`${out.path(where.file)} has no line ${where.line}`);
@@ -5470,7 +5560,7 @@ async function answerWith(host, callerCwd, args, used) {
   if (command === "outline") {
     if (!rest[0]) throw new QueryError("Usage: orca-java outline <file>");
     const file = resolve(rest[0]);
-    const hub = await settled(hubOf(file));
+    const hub = await settled(await hubOf(file));
     const out = new Printer(hub, cwd);
     const symbols = asList(await hub.query("textDocument/documentSymbol", { textDocument: { uri: pathToFileURL3(file).href } }));
     const lines2 = [`Outline of ${out.path(file)}:`];
@@ -5487,7 +5577,7 @@ async function answerWith(host, callerCwd, args, used) {
   if (command === "symbols") {
     const query = rest.join(" ").trim();
     if (!query) throw new QueryError("Usage: orca-java symbols <query>");
-    const hubs2 = hubsOf(cwd);
+    const hubs2 = await hubsOf(cwd);
     const out = new Printer(hubs2[0], cwd);
     const found = [];
     const seen = /* @__PURE__ */ new Set();
@@ -5510,7 +5600,7 @@ async function answerWith(host, callerCwd, args, used) {
     const errorsOnly = rest.includes("--errors");
     const target = rest.find((a) => a !== "--errors");
     const scope = target ? resolve(target) : cwd;
-    const hubs2 = hubsOf(scope);
+    const hubs2 = await hubsOf(scope);
     const out = new Printer(hubs2[0], cwd);
     let truncated = false;
     const files = [];
@@ -5550,7 +5640,7 @@ async function answerWith(host, callerCwd, args, used) {
     return truncated ? `${text}
 (the language server listed only the first problems)` : text;
   }
-  if (command === "api-changes") return (await Promise.all(hubsOf(cwd).map((hub) => host.apiChanges(hub)))).join("\n\n");
+  if (command === "api-changes") return (await Promise.all((await hubsOf(cwd)).map((hub) => host.apiChanges(hub)))).join("\n\n");
   throw new QueryError(`Unknown command "${command}".
 
 ${USAGE}`);
@@ -5567,7 +5657,7 @@ let endpoint
 try {
   endpoint = JSON.parse(readFileSync(path.join(dir, 'endpoint.json'), 'utf8'))
 } catch {
-  console.error('orca-java: the Orca Java plugin is not running (open Orca and a Java file).')
+  console.error('orca-java: the Orca Java plugin is not running (open Orca and check that Brewhale is enabled).')
   process.exit(2)
 }
 const body = JSON.stringify({ token: endpoint.token, cwd: process.cwd(), args: process.argv.slice(2) })
@@ -6214,12 +6304,32 @@ var M10 = messages({
   restarted: { en: "Restarted {0} Java language server(s)", zh: "\u5DF2\u91CD\u65B0\u555F\u52D5 {0} \u500B Java \u8A9E\u8A00\u4F3A\u670D\u5668" },
   noneRunning: { en: "No Java language server is running", zh: "\u76EE\u524D\u6C92\u6709\u57F7\u884C\u4E2D\u7684 Java \u8A9E\u8A00\u4F3A\u670D\u5668" },
   noneRunningHint: {
-    en: "No Java language server is running (opening a .java file starts one)",
-    zh: "\u76EE\u524D\u6C92\u6709\u57F7\u884C\u4E2D\u7684 Java \u8A9E\u8A00\u4F3A\u670D\u5668\uFF08\u958B\u4E00\u500B .java \u6A94\u5C31\u6703\u555F\u52D5\uFF09"
+    en: 'No Java language server is running. Agents start one when they ask about a project (it stops after 10 idle minutes). For the full Java editor, switch a .java tab to the "Java (JDT LS)" view.',
+    zh: "\u76EE\u524D\u6C92\u6709\u57F7\u884C\u4E2D\u7684 Java \u8A9E\u8A00\u4F3A\u670D\u5668\u3002agent \u554F\u5230\u67D0\u500B\u5C08\u6848\u6642\u6703\u81EA\u52D5\u555F\u52D5\uFF08\u9592\u7F6E 10 \u5206\u9418\u5F8C\u95DC\u9589\uFF09\u3002\u8981\u7528\u5B8C\u6574\u7684 Java \u7DE8\u8F2F\u5668\uFF0C\u628A .java \u5206\u9801\u7684\u6AA2\u8996\u5207\u63DB\u6210\u300CJava (JDT LS)\u300D\u3002"
+  },
+  trusted: {
+    en: "Trusted {0}: its Java projects now import their Maven / Gradle build",
+    zh: "\u5DF2\u4FE1\u4EFB {0}\uFF1A\u88E1\u9762\u7684 Java \u5C08\u6848\u6703\u532F\u5165 Maven\uFF0FGradle \u5EFA\u7F6E"
+  },
+  untrusted: {
+    en: "No longer trusted: {0}. Its Java language servers run in lightweight mode (nothing of the project runs)",
+    zh: "\u5DF2\u53D6\u6D88\u4FE1\u4EFB {0}\uFF1A\u5B83\u7684 Java \u8A9E\u8A00\u4F3A\u670D\u5668\u6539\u7528\u8F15\u91CF\u6A21\u5F0F\uFF08\u4E0D\u6703\u57F7\u884C\u5C08\u6848\u88E1\u7684\u4EFB\u4F55\u6771\u897F\uFF09"
+  },
+  barStarting: { en: "Java \xB7 starting", zh: "Java \xB7 \u555F\u52D5\u4E2D" },
+  barRunning: { en: "Java \xB7 {0} running", zh: "Java \xB7 {0} \u500B\u57F7\u884C\u4E2D" },
+  barIdleTip: {
+    en: 'Brewhale: no Java language server is running. Agents start one when they ask about a project; it stops after 10 idle minutes. For the full Java editor, switch a .java tab to the "Java (JDT LS)" view.',
+    zh: "Brewhale\uFF1A\u76EE\u524D\u6C92\u6709\u57F7\u884C\u4E2D\u7684 Java \u8A9E\u8A00\u4F3A\u670D\u5668\u3002agent \u554F\u5230\u5C08\u6848\u6642\u624D\u6703\u555F\u52D5\uFF0C\u9592\u7F6E 10 \u5206\u9418\u5F8C\u95DC\u9589\u3002\u8981\u7528\u5B8C\u6574\u7684 Java \u7DE8\u8F2F\u5668\uFF0C\u628A .java \u5206\u9801\u7684\u6AA2\u8996\u5207\u63DB\u6210\u300CJava (JDT LS)\u300D\u3002"
+  },
+  barForAgents: { en: " (for agents, no editor tab)", zh: "\uFF08\u7D66 agent \u7528\uFF0C\u6C92\u6709\u7DE8\u8F2F\u5668\u5206\u9801\uFF09" },
+  barTrustTip: {
+    en: 'A project is not trusted yet, so its server runs in lightweight mode (no build import, fewer answers). To trust it, run "Java: Trust Current Workspace" from the command palette.',
+    zh: "\u6709\u5C08\u6848\u9084\u6C92\u88AB\u4FE1\u4EFB\uFF0C\u6240\u4EE5\u5B83\u7684\u4F3A\u670D\u5668\u7528\u8F15\u91CF\u6A21\u5F0F\uFF08\u4E0D\u532F\u5165\u5EFA\u7F6E\uFF0C\u80FD\u56DE\u7B54\u7684\u6BD4\u8F03\u5C11\uFF09\u3002\u8981\u4FE1\u4EFB\uFF0C\u5F9E\u547D\u4EE4\u9762\u677F\u57F7\u884C\u300CJava: Trust Current Workspace\u300D\u3002"
   }
 });
 var MAX_HUBS = 3;
 var HUB_IDLE_MS = 10 * 6e4;
+var AGENT_WAIT_MS = 9e4;
 var PENDING_OPEN_MS = 2e4;
 var MAX_TEXT = 4 * 1024 * 1024;
 var hubs = /* @__PURE__ */ new Map();
@@ -6316,7 +6426,14 @@ function activate(orca) {
       else hub.updateSettings(runtime);
     }
   }
+  async function applyLanguageSetting() {
+    const chosen = (await orca.settings.get()).language;
+    if (chosen === "en" || chosen === "zh-TW") setLocale(chosen);
+    scheduleStatusBar();
+  }
+  void applyLanguageSetting();
   orca.settings.onDidChange(() => {
+    void applyLanguageSetting();
     void reloadRuntime();
     void scheduleAgentQueries();
   });
@@ -6360,13 +6477,82 @@ function activate(orca) {
     hub.onDispose = () => {
       runners.get(hub)?.dispose();
       runners.delete(hub);
+      scheduleStatusBar();
     };
     hub.onDead = () => {
       if (hubs.get(key2) === hub) hubs.delete(key2);
+      scheduleStatusBar();
     };
+    hub.onClientCapabilities = rememberCapabilities;
+    hub.onCapabilitiesDiffer = () => void restartHub(hub, false);
+    hub.onStatus = scheduleStatusBar;
     hubs.set(key2, hub);
+    scheduleStatusBar();
     return hub;
   }
+  const capabilitiesFile = () => path22.join(agentDir(stateRoot()), "client-capabilities.json");
+  let rememberedCapabilities = null;
+  function rememberCapabilities(capabilities) {
+    const text = JSON.stringify(capabilities ?? {});
+    if (text === rememberedCapabilities && existsSync16(capabilitiesFile())) return;
+    rememberedCapabilities = text;
+    try {
+      mkdirSync6(path22.dirname(capabilitiesFile()), { recursive: true });
+      writeFileSync5(capabilitiesFile(), text);
+    } catch (error) {
+      log(`[worker] cannot keep the editor's capabilities: ${error.message}`);
+    }
+  }
+  function agentCapabilities() {
+    try {
+      return JSON.parse(readFileSync12(capabilitiesFile(), "utf8"));
+    } catch {
+      return DEFAULT_CLIENT_CAPABILITIES;
+    }
+  }
+  async function readyFor(hub) {
+    hub.idleSince = Date.now();
+    if (await hub.whenReady(AGENT_WAIT_MS)) return hub;
+    if (!hub.alive) throw new QueryError(`The Java language server for ${hub.root} stopped: ${hub.statusText}`);
+    throw new QueryError(`The Java language server for ${hub.root} is still starting (${hub.statusText}). Ask again in a minute.`);
+  }
+  async function projectOf(fileOrDir) {
+    const real2 = await realpath4(fileOrDir).catch(() => fileOrDir);
+    const workspace = (await workspaces()).filter((w) => samePath(w.path, real2) || inside(w.path, real2)).sort((a, b) => b.path.length - a.path.length)[0];
+    if (!workspace) return null;
+    const isDir = await stat2(real2).then(
+      (s) => s.isDirectory(),
+      () => false
+    );
+    return projectRoot(isDir ? path22.join(real2, "_") : real2, workspace.path);
+  }
+  function agentHub(root) {
+    const hub = hubFor(root);
+    if (!hub.started) {
+      log(`[worker] an agent asked about ${root}: starting its language server`);
+      hub.startForAgents(agentCapabilities());
+    }
+    return readyFor(hub);
+  }
+  let statusBarTimer = null;
+  function scheduleStatusBar() {
+    statusBarTimer ??= setTimeout(() => {
+      statusBarTimer = null;
+      void updateStatusBar();
+    }, 300);
+  }
+  async function updateStatusBar() {
+    const live = [...hubs.values()].filter((h) => h.alive);
+    const untrusted = live.some((h) => h.untrusted);
+    const text = !live.length ? "Java" : live.some((h) => !h.ready) ? t(M10.barStarting) : t(M10.barRunning, live.length);
+    const servers = live.map((h) => `${h.root}: ${h.statusText}${h.panelCount ? "" : t(M10.barForAgents)}`).join("\n");
+    const tooltip = [live.length ? servers : t(M10.barIdleTip), untrusted ? t(M10.barTrustTip) : ""].filter(Boolean).join("\n\n");
+    try {
+      await orca.host.call("statusBar.update", { id: "java", text, tooltip, tone: untrusted ? "warning" : "neutral" });
+    } catch {
+    }
+  }
+  scheduleStatusBar();
   const sweep = setInterval(() => {
     for (const [key2, hub] of hubs) {
       if (hub.panelCount === 0 && Date.now() - hub.idleSince > HUB_IDLE_MS) {
@@ -6773,18 +6959,23 @@ function activate(orca) {
     return relative === "" || !relative.startsWith("..") && !path22.isAbsolute(relative);
   };
   const queryHost = {
-    hubFor: (fileOrDir) => {
+    hubFor: async (fileOrDir) => {
       const live = [...hubs.values()].filter((h) => h.alive);
       const containing = live.filter((h) => within(h.root, fileOrDir)).sort((a, b) => b.root.length - a.root.length)[0];
-      return containing ?? live.filter((h) => within(fileOrDir, h.root))[0] ?? (live.length === 1 && !fileOrDir.toLowerCase().endsWith(".java") ? live[0] : null);
+      const running = containing ?? live.filter((h) => within(fileOrDir, h.root))[0];
+      if (running) return readyFor(running);
+      const root = await projectOf(fileOrDir);
+      if (root) return agentHub(root);
+      const only = live.length === 1 && !fileOrDir.toLowerCase().endsWith(".java") ? live[0] : null;
+      return only ? readyFor(only) : null;
     },
-    // From a folder: the project it is in, or every project below it (a repository root).
+    // From a folder: the project it is in, or every running project below it (a repository root).
     hubsFor: (dir) => {
       const live = [...hubs.values()].filter((h) => h.alive);
       const containing = live.filter((h) => within(h.root, dir)).sort((a, b) => b.root.length - a.root.length)[0];
-      return containing ? [containing] : live.filter((h) => within(dir, h.root));
+      return Promise.all((containing ? [containing] : live.filter((h) => within(dir, h.root))).map(readyFor));
     },
-    roots: () => [...hubs.values()].filter((h) => h.alive).map((h) => h.root),
+    roots: async () => [.../* @__PURE__ */ new Set([...[...hubs.values()].filter((h) => h.alive).map((h) => h.root), ...(await workspaces()).map((w) => w.path)])],
     apiChanges: async (hub) => {
       const changed = await apiChangeFiles(hub);
       if (!changed) return `${hub.root} is not in a git repository`;
@@ -6898,12 +7089,26 @@ function activate(orca) {
     if (typeof value !== "boolean") return { ok: false, reason: "invalid input" };
     const folder = (await workspaces()).filter((w) => samePath(w.path, hub.root) || inside(w.path, hub.root)).sort((a, b) => b.path.length - a.path.length)[0]?.path;
     if (!folder) return { ok: false, reason: t(M10.notInWorkspace, hub.root) };
+    setTrust(folder, value);
+    return { ok: true, folder };
+  });
+  function setTrust(folder, value) {
     const before = [...hubs.values()].filter((h) => samePath(folder, h.root) || inside(folder, h.root)).map((h) => [h, trusted(h.root)]);
     trust.set(folder, value);
     log(`[worker] ${value ? "trusted" : "not trusted"}: ${folder}`);
     for (const [h, was] of before) if (was !== trusted(h.root)) void restartHub(h, false);
-    return { ok: true, folder };
-  });
+  }
+  for (const [id, value] of [
+    ["trustWorkspace", true],
+    ["untrustWorkspace", false]
+  ]) {
+    orca.commands.register(id, async () => {
+      const workspace = await focusedWorkspace();
+      if (!workspace) return t(M10.noWorkspace);
+      setTrust(workspace.path, value);
+      return t(value ? M10.trusted : M10.untrusted, workspace.path);
+    });
+  }
   orca.panels.handle("jdkCheck", async (input, context) => {
     const hub = panelHub.get(sessionKey(input, context));
     if (!hub || !adoptiumPlatform()) return null;

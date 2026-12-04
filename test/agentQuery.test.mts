@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { MCP_LAUNCHER } from '../src/worker/agentMcp'
-import { answer, parseLocation, pickCharacter, startAgentQueries, type QueryHost, type QueryHub } from '../src/worker/agentQuery'
+import { answer, parseLocation, pickCharacter, QueryError, startAgentQueries, type QueryHost, type QueryHub } from '../src/worker/agentQuery'
 
 let failures = 0
 const eq = (actual: unknown, expected: unknown, what: string) => {
@@ -78,7 +78,25 @@ try {
   eq(await answer(host, cwd, ['problems', 'other']), 'No Java problems in other.', 'problems elsewhere: none')
   eq((await answer(host, cwd, ['problems', '--errors', 'src'])).split('\n')[0], 'Java problems in src (1 error, 0 warnings):', 'problems --errors: errors only')
   eq((await answer(host, cwd, [])).startsWith('orca-java: ask'), true, 'no command: the usage')
-  await fails(() => answer(host, os.tmpdir(), ['outline', 'X.java']), /No Java language server/, 'no server for that file: says to open one in Orca')
+  await fails(() => answer(host, os.tmpdir(), ['outline', 'X.java']), /No Java project found .*not inside a workspace open in Orca/, 'a file outside every workspace: says so')
+  // A host that starts the project's server for the question (no tab open), and one still starting.
+  {
+    let started = 0
+    const lazy: QueryHost = {
+      hubFor: async (p) => (p.startsWith(root) ? (started++, hub) : null),
+      apiChanges: async () => '',
+      roots: async () => [root],
+    }
+    eq((await answer(lazy, cwd, ['outline', 'src/demo/Greeter.java'])).split('\n')[0], 'Outline of src/demo/Greeter.java:', 'a server started for the question answers it')
+    eq(started, 1, 'the host was asked for the project once')
+    const starting: QueryHost = {
+      hubFor: async () => {
+        throw new QueryError('The Java language server for /p is still starting (Importing 40%). Ask again in a minute.')
+      },
+      apiChanges: async () => '',
+    }
+    await fails(() => answer(starting, cwd, ['outline', 'src/demo/Greeter.java']), /still starting \(Importing 40%\)\. Ask again/, 'a server still starting: says so and when to ask again')
+  }
   await fails(() => answer(host, cwd, ['frobnicate']), /Unknown command/, 'unknown command')
   await fails(() => answer(host, cwd, ['references', 'src/demo/Greeter.java:99']), /has no line 99/, 'a line past the end')
 

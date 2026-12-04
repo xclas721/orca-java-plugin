@@ -8,7 +8,7 @@ export const MCP_LAUNCHER =
   "const p=require('path'),o=require('os'),u=require('url'),f=require('fs'),e=process.env;" +
   "const d=e.ORCA_JAVA_AGENT_DIR||p.join(process.platform==='win32'?(e.LOCALAPPDATA||p.join(o.homedir(),'AppData','Local')):process.platform==='darwin'?p.join(o.homedir(),'Library','Caches'):(e.XDG_CACHE_HOME||p.join(o.homedir(),'.cache')),'orca-java','agent');" +
   "const s=p.join(d,'mcp.mjs');" +
-  "if(!f.existsSync(s)){console.error('orca-java: open a Java file in Orca once so the Java plugin can set up its tools');process.exit(1)}" +
+  "if(!f.existsSync(s)){console.error('orca-java: the Java plugin has not set up its tools yet: open Orca and check that Brewhale is enabled');process.exit(1)}" +
   'import(u.pathToFileURL(s).href)'
 
 export const MCP_SCRIPT = `#!/usr/bin/env node
@@ -67,7 +67,7 @@ function ask(args) {
     try {
       endpoint = JSON.parse(readFileSync(path.join(dir, 'endpoint.json'), 'utf8'))
     } catch {
-      return resolve({ ok: false, text: 'The Orca Java plugin is not running: open Orca and a Java file of this project.' })
+      return resolve({ ok: false, text: 'The Orca Java plugin is not running: open Orca and check that Brewhale is enabled.' })
     }
     const body = JSON.stringify({ token: endpoint.token, cwd: process.cwd(), args })
     const request = http.request(
@@ -98,7 +98,7 @@ async function handle(message) {
       protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[VERSIONS.length - 1],
       capabilities: { tools: {} },
       serverInfo: { name: 'orca-java', version: '1' },
-      instructions: 'Answers from the Java language server running in Orca (unsaved editor changes included). Prefer these tools over grep for Java declarations, uses, callers, types and compile errors.',
+      instructions: 'Answers from the Java language server in Orca. The first question about a project starts its server, which can take a minute; unsaved changes in Java editor tabs are included. Prefer these tools over grep for Java declarations, uses, callers, types and compile errors.',
     })
   }
   if (method === 'ping') return reply({})

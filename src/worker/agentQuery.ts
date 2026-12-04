@@ -25,14 +25,19 @@ export type QueryHub = {
   limits?: () => string | null
 }
 
+type Maybe<T> = T | Promise<T>
+
 export type QueryHost = {
-  /** The language server of the project `file` (or folder) is in, if one is running. */
-  hubFor: (fileOrDir: string) => QueryHub | null
+  /**
+   * The language server of the project `file` (or folder) is in: the running one, or one started for
+   * the question. Null when the path is in no project Orca has open. May throw a QueryError (still starting).
+   */
+  hubFor: (fileOrDir: string) => Maybe<QueryHub | null>
   apiChanges: (hub: QueryHub) => Promise<string>
-  /** From a folder: every project it is in or holds (several below a repository root). */
-  hubsFor?: (dir: string) => QueryHub[]
+  /** From a folder: every running project server it is in or holds (several below a repository root). */
+  hubsFor?: (dir: string) => Maybe<QueryHub[]>
   /** Folders a relative path may be relative to when not to the caller's (an MCP server's folder may be anything). */
-  roots?: () => string[]
+  roots?: () => Maybe<string[]>
 }
 
 export const USAGE = `orca-java: ask the Java language server running in Orca.
@@ -51,7 +56,8 @@ export const USAGE = `orca-java: ask the Java language server running in Orca.
 
 Lines and columns are 1-based. <name> picks the column of that name on the line, e.g.
 src/main/java/demo/Greeter.java:12:greet. Paths are relative to the current folder.
-The answers come from the editor's language server, unsaved changes in Orca's tabs included.`
+The first question about a project starts its language server in Orca (that can take a minute);
+it stops after 10 minutes without questions. Unsaved changes in Orca's Java editor tabs are included.`
 
 const SYMBOL_KINDS = ['', 'file', 'module', 'namespace', 'package', 'class', 'method', 'property', 'field', 'constructor', 'enum', 'interface', 'function', 'variable', 'constant', 'string', 'number', 'boolean', 'array', 'object', 'key', 'null', 'enum constant', 'struct', 'event', 'operator', 'type parameter']
 const SEVERITY: Record<number, AgentSeverity> = { 1: 'error', 2: 'warning', 3: 'info', 4: 'hint' }
@@ -150,23 +156,24 @@ async function answerWith(host: QueryHost, callerCwd: string, args: string[], us
   if (!command || command === 'help' || command === '--help' || command === '-h') return USAGE
   // A terminal may sit in a folder reached through a link (a symlink, macOS /var, a Windows short name).
   const cwd = real(callerCwd)
+  const roots = (await host.roots?.()) ?? []
   // Relative to the caller's folder; failing that, to a project or workspace folder that has it.
   const resolve = (relative: string) => {
     const here = path.resolve(cwd, relative)
     if (existsSync(here) || path.isAbsolute(relative)) return real(here)
-    return real((host.roots?.() ?? []).map((root) => path.resolve(root, relative)).find((p) => existsSync(p)) ?? here)
+    return real(roots.map((root) => path.resolve(root, relative)).find((p) => existsSync(p)) ?? here)
   }
-  const hubOf = (fileOrDir: string) => {
-    const hub = host.hubFor(fileOrDir)
-    if (!hub) throw new QueryError(`No Java language server is running for ${fileOrDir}. Open a Java file of this project in Orca first.`)
+  const hubOf = async (fileOrDir: string) => {
+    const hub = await host.hubFor(fileOrDir)
+    if (!hub) throw new QueryError(`No Java project found for ${fileOrDir}: it is not inside a workspace open in Orca.`)
     used.add(hub)
     return hub
   }
   /** From a folder: its project, or all the projects below it. */
-  const hubsOf = (dir: string): QueryHub[] => {
-    const list = host.hubsFor?.(dir) ?? []
+  const hubsOf = async (dir: string): Promise<QueryHub[]> => {
+    const list = (await host.hubsFor?.(dir)) ?? []
     list.forEach((hub) => used.add(hub))
-    return list.length ? list : [hubOf(dir)]
+    return list.length ? list : [await hubOf(dir)]
   }
   const settled = async (hub: QueryHub, build = false) => {
     await hub.settle?.(build)
@@ -177,7 +184,7 @@ async function answerWith(host: QueryHost, callerCwd: string, args: string[], us
     if (!rest[0]) throw new QueryError(`Usage: orca-java ${command} <file>:<line>[:<column>|:<name>]`)
     const parsed = parseLocation(rest[0], cwd)
     const where = { ...parsed, file: resolve(path.relative(cwd, parsed.file)) }
-    const hub = await settled(hubOf(where.file))
+    const hub = await settled(await hubOf(where.file))
     const out = new Printer(hub, cwd)
     const text = await out.lineOf(where.file, where.line - 1)
     if (text === undefined) throw new QueryError(`${out.path(where.file)} has no line ${where.line}`)
@@ -230,7 +237,7 @@ async function answerWith(host: QueryHost, callerCwd: string, args: string[], us
   if (command === 'outline') {
     if (!rest[0]) throw new QueryError('Usage: orca-java outline <file>')
     const file = resolve(rest[0])
-    const hub = await settled(hubOf(file))
+    const hub = await settled(await hubOf(file))
     const out = new Printer(hub, cwd)
     const symbols = asList(await hub.query('textDocument/documentSymbol', { textDocument: { uri: pathToFileURL(file).href } }))
     const lines = [`Outline of ${out.path(file)}:`]
@@ -248,7 +255,7 @@ async function answerWith(host: QueryHost, callerCwd: string, args: string[], us
   if (command === 'symbols') {
     const query = rest.join(' ').trim()
     if (!query) throw new QueryError('Usage: orca-java symbols <query>')
-    const hubs = hubsOf(cwd)
+    const hubs = await hubsOf(cwd)
     const out = new Printer(hubs[0], cwd)
     const found: any[] = []
     const seen = new Set<string>()
@@ -274,7 +281,7 @@ async function answerWith(host: QueryHost, callerCwd: string, args: string[], us
     const errorsOnly = rest.includes('--errors')
     const target = rest.find((a) => a !== '--errors')
     const scope = target ? resolve(target) : cwd
-    const hubs = hubsOf(scope)
+    const hubs = await hubsOf(scope)
     const out = new Printer(hubs[0], cwd)
     let truncated = false
     const files: { uri: string; diagnostics: any[] }[] = []
@@ -315,7 +322,7 @@ async function answerWith(host: QueryHost, callerCwd: string, args: string[], us
     return truncated ? `${text}\n(the language server listed only the first problems)` : text
   }
 
-  if (command === 'api-changes') return (await Promise.all(hubsOf(cwd).map((hub) => host.apiChanges(hub)))).join('\n\n')
+  if (command === 'api-changes') return (await Promise.all((await hubsOf(cwd)).map((hub) => host.apiChanges(hub)))).join('\n\n')
 
   throw new QueryError(`Unknown command "${command}".\n\n${USAGE}`)
 }
@@ -333,7 +340,7 @@ let endpoint
 try {
   endpoint = JSON.parse(readFileSync(path.join(dir, 'endpoint.json'), 'utf8'))
 } catch {
-  console.error('orca-java: the Orca Java plugin is not running (open Orca and a Java file).')
+  console.error('orca-java: the Orca Java plugin is not running (open Orca and check that Brewhale is enabled).')
   process.exit(2)
 }
 const body = JSON.stringify({ token: endpoint.token, cwd: process.cwd(), args: process.argv.slice(2) })

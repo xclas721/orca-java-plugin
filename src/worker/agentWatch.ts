@@ -5,7 +5,7 @@
 //
 // Only errors that were not there before the edit count, in any file of the project (a changed
 // signature breaks its callers). The project's language server must be running, which it is
-// while one of its Java files is open in a tab.
+// while one of its Java files is open in the Java editor or for 10 minutes after an agent's question.
 //
 // Known issue: on Windows (Orca 1.4.286 and 1.4.287) Orca's hook binary answers Claude Code with
 // `{}` without waiting for plugins, so the denial never reaches the agent:

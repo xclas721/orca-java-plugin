@@ -1,11 +1,11 @@
 import type { OrcaWorkerApi } from 'orca/worker'
-import { readFile, realpath, rm } from 'node:fs/promises'
+import { readFile, realpath, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { DEBUG, type AttachInput, type AttachOutput, type LspMessage, type OpenInput, type OpenOutput, type Range, type ReadOutput } from '../protocol'
 import { identify, inside, projectRoot, samePath } from './files'
 import { detectJdks, readJdk } from './jdks'
-import { Hub, type PollResult } from './hub'
+import { DEFAULT_CLIENT_CAPABILITIES, Hub, type PollResult } from './hub'
 import { dataDir, forProject, launchKey, resolveBase, type BaseRuntime, type Settings } from './runtime'
 import { createHash } from 'node:crypto'
 import { ensure, fetchJson, stateRoot } from './provision'
@@ -21,7 +21,7 @@ import { ViewStates } from './viewStates'
 import { projectFormatOnSave, projectFormatOnSaveMode, type FormatOnSaveMode } from './javaConfig'
 import { changedJavaFiles, changedLines, type LineRange } from './changedLines'
 import { apiChanges, apiChangesText, type ApiChange } from './apiDiff'
-import { agentDir, startAgentQueries, USAGE, type QueryHost } from './agentQuery'
+import { agentDir, QueryError, startAgentQueries, USAGE, type QueryHost } from './agentQuery'
 import { majorOf, readCiConfigs } from './ciConfig'
 import { editorConfigProps, editorConfigWhitespace, projectIndentation } from './editorConfig'
 import { frameworksOf, librariesOf, packagesIn, isTestFolder, whyGoals, type ProjectNode } from './projectTree'
@@ -66,13 +66,34 @@ const M = messages({
   restarted: { en: 'Restarted {0} Java language server(s)', zh: '已重新啟動 {0} 個 Java 語言伺服器' },
   noneRunning: { en: 'No Java language server is running', zh: '目前沒有執行中的 Java 語言伺服器' },
   noneRunningHint: {
-    en: 'No Java language server is running (opening a .java file starts one)',
-    zh: '目前沒有執行中的 Java 語言伺服器（開一個 .java 檔就會啟動）',
+    en: 'No Java language server is running. Agents start one when they ask about a project (it stops after 10 idle minutes). For the full Java editor, switch a .java tab to the "Java (JDT LS)" view.',
+    zh: '目前沒有執行中的 Java 語言伺服器。agent 問到某個專案時會自動啟動（閒置 10 分鐘後關閉）。要用完整的 Java 編輯器，把 .java 分頁的檢視切換成「Java (JDT LS)」。',
+  },
+  trusted: {
+    en: 'Trusted {0}: its Java projects now import their Maven / Gradle build',
+    zh: '已信任 {0}：裡面的 Java 專案會匯入 Maven／Gradle 建置',
+  },
+  untrusted: {
+    en: 'No longer trusted: {0}. Its Java language servers run in lightweight mode (nothing of the project runs)',
+    zh: '已取消信任 {0}：它的 Java 語言伺服器改用輕量模式（不會執行專案裡的任何東西）',
+  },
+  barStarting: { en: 'Java · starting', zh: 'Java · 啟動中' },
+  barRunning: { en: 'Java · {0} running', zh: 'Java · {0} 個執行中' },
+  barIdleTip: {
+    en: 'Brewhale: no Java language server is running. Agents start one when they ask about a project; it stops after 10 idle minutes. For the full Java editor, switch a .java tab to the "Java (JDT LS)" view.',
+    zh: 'Brewhale：目前沒有執行中的 Java 語言伺服器。agent 問到專案時才會啟動，閒置 10 分鐘後關閉。要用完整的 Java 編輯器，把 .java 分頁的檢視切換成「Java (JDT LS)」。',
+  },
+  barForAgents: { en: ' (for agents, no editor tab)', zh: '（給 agent 用，沒有編輯器分頁）' },
+  barTrustTip: {
+    en: 'A project is not trusted yet, so its server runs in lightweight mode (no build import, fewer answers). To trust it, run "Java: Trust Current Workspace" from the command palette.',
+    zh: '有專案還沒被信任，所以它的伺服器用輕量模式（不匯入建置，能回答的比較少）。要信任，從命令面板執行「Java: Trust Current Workspace」。',
   },
 })
 
 const MAX_HUBS = 3
 const HUB_IDLE_MS = 10 * 60_000
+/** How long an agent's question waits for a server it started (the command gives up at 150 s). */
+const AGENT_WAIT_MS = 90_000
 const PENDING_OPEN_MS = 20_000
 const MAX_TEXT = 4 * 1024 * 1024
 
@@ -193,7 +214,16 @@ export default function activate(orca: OrcaWorkerApi): void {
       else hub.updateSettings(runtime)
     }
   }
+  // A display language chosen in the settings wins over the last tab's: the status bar speaks
+  // before any Java tab opens (and may never see one).
+  async function applyLanguageSetting(): Promise<void> {
+    const chosen = ((await orca.settings.get()) as Settings).language
+    if (chosen === 'en' || chosen === 'zh-TW') setLocale(chosen)
+    scheduleStatusBar()
+  }
+  void applyLanguageSetting()
   orca.settings.onDidChange(() => {
+    void applyLanguageSetting()
     void reloadRuntime()
     void scheduleAgentQueries()
   })
@@ -241,13 +271,96 @@ export default function activate(orca: OrcaWorkerApi): void {
     hub.onDispose = () => {
       runners.get(hub)?.dispose()
       runners.delete(hub)
+      scheduleStatusBar()
     }
     hub.onDead = () => {
       if (hubs.get(key) === hub) hubs.delete(key)
+      scheduleStatusBar()
     }
+    hub.onClientCapabilities = rememberCapabilities
+    hub.onCapabilitiesDiffer = () => void restartHub(hub, false)
+    hub.onStatus = scheduleStatusBar
     hubs.set(key, hub)
+    scheduleStatusBar()
     return hub
   }
+
+  // Servers agents start (no tab) say they support what the editor's client does, remembered from the
+  // last tab; it lives next to the agents' command, so a test run keeps it in its own folder.
+  const capabilitiesFile = () => path.join(agentDir(stateRoot()), 'client-capabilities.json')
+  let rememberedCapabilities: string | null = null
+  function rememberCapabilities(capabilities: unknown): void {
+    const text = JSON.stringify(capabilities ?? {})
+    if (text === rememberedCapabilities && existsSync(capabilitiesFile())) return
+    rememberedCapabilities = text
+    try {
+      mkdirSync(path.dirname(capabilitiesFile()), { recursive: true })
+      writeFileSync(capabilitiesFile(), text)
+    } catch (error) {
+      log(`[worker] cannot keep the editor's capabilities: ${(error as Error).message}`)
+    }
+  }
+  function agentCapabilities(): unknown {
+    try {
+      return JSON.parse(readFileSync(capabilitiesFile(), 'utf8'))
+    } catch {
+      return DEFAULT_CLIENT_CAPABILITIES
+    }
+  }
+
+  /** Waits for `hub` to finish starting, for an agent's question; a QueryError says why it cannot answer yet. */
+  async function readyFor(hub: Hub): Promise<Hub> {
+    hub.idleSince = Date.now()
+    if (await hub.whenReady(AGENT_WAIT_MS)) return hub
+    if (!hub.alive) throw new QueryError(`The Java language server for ${hub.root} stopped: ${hub.statusText}`)
+    throw new QueryError(`The Java language server for ${hub.root} is still starting (${hub.statusText}). Ask again in a minute.`)
+  }
+
+  /** The project `fileOrDir` is in (its outermost build folder), or null outside every Orca workspace. */
+  async function projectOf(fileOrDir: string): Promise<string | null> {
+    const real = await realpath(fileOrDir).catch(() => fileOrDir)
+    const workspace = (await workspaces()).filter((w) => samePath(w.path, real) || inside(w.path, real)).sort((a, b) => b.path.length - a.path.length)[0]
+    if (!workspace) return null
+    const isDir = await stat(real).then(
+      (s) => s.isDirectory(),
+      () => false,
+    )
+    // projectRoot starts at the file's folder: a folder stands for a file inside it.
+    return projectRoot(isDir ? path.join(real, '_') : real, workspace.path)
+  }
+
+  /** A server for an agent's question about `root`: the running one, or one started for it without a tab. */
+  function agentHub(root: string): Promise<Hub> {
+    const hub = hubFor(root)
+    if (!hub.started) {
+      log(`[worker] an agent asked about ${root}: starting its language server`)
+      hub.startForAgents(agentCapabilities())
+    }
+    return readyFor(hub)
+  }
+
+  // The status bar item (contributes.statusBarItems) shows what runs; having one also keeps this
+  // worker running while the plugin is enabled, so agents can ask without a Java tab open.
+  let statusBarTimer: ReturnType<typeof setTimeout> | null = null
+  function scheduleStatusBar(): void {
+    statusBarTimer ??= setTimeout(() => {
+      statusBarTimer = null
+      void updateStatusBar()
+    }, 300)
+  }
+  async function updateStatusBar(): Promise<void> {
+    const live = [...hubs.values()].filter((h) => h.alive)
+    const untrusted = live.some((h) => h.untrusted)
+    const text = !live.length ? 'Java' : live.some((h) => !h.ready) ? t(M.barStarting) : t(M.barRunning, live.length)
+    const servers = live.map((h) => `${h.root}: ${h.statusText}${h.panelCount ? '' : t(M.barForAgents)}`).join('\n')
+    const tooltip = [live.length ? servers : t(M.barIdleTip), untrusted ? t(M.barTrustTip) : ''].filter(Boolean).join('\n\n')
+    try {
+      await orca.host.call('statusBar.update', { id: 'java', text, tooltip, tone: untrusted ? 'warning' : 'neutral' })
+    } catch {
+      // Not the desktop app, or an Orca without status bar items: nothing to show.
+    }
+  }
+  scheduleStatusBar()
 
   // Shut down language servers nobody has looked at for a while (each one holds ~1 GB).
   const sweep = setInterval(() => {
@@ -696,20 +809,26 @@ export default function activate(orca: OrcaWorkerApi): void {
     return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
   }
   const queryHost: QueryHost = {
-    hubFor: (fileOrDir) => {
+    hubFor: async (fileOrDir) => {
       const live = [...hubs.values()].filter((h) => h.alive)
       const containing = live.filter((h) => within(h.root, fileOrDir)).sort((a, b) => b.root.length - a.root.length)[0]
       // From a folder above the projects (a repository root), the one project below it.
-      // An MCP server's folder may be outside every project: with one project open, that one.
-      return containing ?? live.filter((h) => within(fileOrDir, h.root))[0] ?? (live.length === 1 && !fileOrDir.toLowerCase().endsWith('.java') ? live[0] : null)
+      const running = containing ?? live.filter((h) => within(fileOrDir, h.root))[0]
+      if (running) return readyFor(running)
+      // Nobody's server yet: start one for the project the path is in.
+      const root = await projectOf(fileOrDir)
+      if (root) return agentHub(root)
+      // An MCP server's folder may be outside every workspace: with one project running, that one.
+      const only = live.length === 1 && !fileOrDir.toLowerCase().endsWith('.java') ? live[0] : null
+      return only ? readyFor(only) : null
     },
-    // From a folder: the project it is in, or every project below it (a repository root).
+    // From a folder: the project it is in, or every running project below it (a repository root).
     hubsFor: (dir) => {
       const live = [...hubs.values()].filter((h) => h.alive)
       const containing = live.filter((h) => within(h.root, dir)).sort((a, b) => b.root.length - a.root.length)[0]
-      return containing ? [containing] : live.filter((h) => within(dir, h.root))
+      return Promise.all((containing ? [containing] : live.filter((h) => within(dir, h.root))).map(readyFor))
     },
-    roots: () => [...hubs.values()].filter((h) => h.alive).map((h) => h.root),
+    roots: async () => [...new Set([...[...hubs.values()].filter((h) => h.alive).map((h) => h.root), ...(await workspaces()).map((w) => w.path)])],
     apiChanges: async (hub) => {
       const changed = await apiChangeFiles(hub)
       if (!changed) return `${hub.root} is not in a git repository`
@@ -841,12 +960,31 @@ export default function activate(orca: OrcaWorkerApi): void {
     if (typeof value !== 'boolean') return { ok: false, reason: 'invalid input' }
     const folder = (await workspaces()).filter((w) => samePath(w.path, hub.root) || inside(w.path, hub.root)).sort((a, b) => b.path.length - a.path.length)[0]?.path
     if (!folder) return { ok: false, reason: t(M.notInWorkspace, hub.root) }
+    setTrust(folder, value)
+    return { ok: true, folder }
+  })
+
+  /** Records the person's decision for a workspace folder and restarts its servers whose trust changed. */
+  function setTrust(folder: string, value: boolean): void {
     const before = [...hubs.values()].filter((h) => samePath(folder, h.root) || inside(folder, h.root)).map((h) => [h, trusted(h.root)] as const)
     trust.set(folder, value)
     log(`[worker] ${value ? 'trusted' : 'not trusted'}: ${folder}`)
     for (const [h, was] of before) if (was !== trusted(h.root)) void restartHub(h, false)
-    return { ok: true, folder }
-  })
+  }
+
+  // The same decision from the command palette, for the focused workspace: with agents asking and no
+  // Java tab open, nothing else asks the person.
+  for (const [id, value] of [
+    ['trustWorkspace', true],
+    ['untrustWorkspace', false],
+  ] as const) {
+    orca.commands.register(id, async () => {
+      const workspace = await focusedWorkspace()
+      if (!workspace) return t(M.noWorkspace)
+      setTrust(workspace.path, value)
+      return t(value ? M.trusted : M.untrusted, workspace.path)
+    })
+  }
 
   // A project that needs a newer Java than any JDK found: offer Temurin (jdkDownload.ts).
   orca.panels.handle('jdkCheck', async (input, context) => {
