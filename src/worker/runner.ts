@@ -1,5 +1,5 @@
-// Run, debug and test for one project, the way vscode-java-debug and vscode-java-test drive the
-// same JDT LS extensions: java-debug launches the program and speaks the Debug Adapter Protocol;
+// Run, debug and test for one project through two JDT LS extensions: java-debug launches the
+// program and speaks the Debug Adapter Protocol;
 // the test plugin finds tests and builds the JUnit / TestNG launch, whose results come back over a
 // socket this worker listens on. Several sessions can run at once (a server and its client); the tabs
 // show the focused one, and starting the same program again replaces its earlier session.

@@ -142,7 +142,7 @@ eq(outputText(Array.from({ length: 10 }, (_, i) => `line ${i}`).join('\n'), 3).s
   writeFileSync(fileA, 'class A {\n  void a() {\n    int x = y;\n  }\n}\n')
   const uriA = pathToFileURL(fileA).href
   let published: { uri: string; diagnostics: any[] }[] = []
-  const hub = { root, filesFlushedAt: 0, diagnosticsAt: 0, problems: () => ({ files: published, truncated: false }) }
+  const hub = { root, ready: true, idleSince: 0, filesFlushedAt: 0, diagnosticsAt: 0, problems: () => ({ files: published, truncated: false }) }
   const logs: string[] = []
   let enabled = true
   const watch = createAgentWatch({ hubs: () => [hub as any], workspaceOf: async () => root, enabled: async () => enabled, log: (l) => logs.push(l) })
@@ -182,6 +182,14 @@ eq(outputText(Array.from({ length: 10 }, (_, i) => `line ${i}`).join('\n'), 3).s
     hub.diagnosticsAt = Date.now()
   }, 100)
   eq(await watch.before(event('Read', { file_path: fileA })), undefined, 'errors from before the edit are not reported')
+
+  eq(hub.idleSince > 0, true, "an agent's edit keeps the project's server from being stopped as idle")
+
+  // No server for the project yet: the edit starts one, and is not checked.
+  const started: string[] = []
+  const cold = createAgentWatch({ hubs: () => [], workspaceOf: async () => root, enabled: async () => true, log: () => {}, startFor: (f) => started.push(f) })
+  eq(await cold.before(event('Edit', { file_path: fileA })), undefined, 'no server yet: the edit goes ahead')
+  eq(started, [fileA], "no server yet: the edit starts the project's server")
 
   enabled = false
   published = []

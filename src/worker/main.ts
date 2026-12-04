@@ -2,6 +2,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { readFile, realpath, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { agentInstructionsText } from '../agentText'
 import { DEBUG, type AttachInput, type AttachOutput, type LspMessage, type OpenInput, type OpenOutput, type Range, type ReadOutput } from '../protocol'
 import { identify, inside, projectRoot, samePath } from './files'
 import { detectJdks, readJdk } from './jdks'
@@ -77,6 +78,15 @@ const M = messages({
     en: 'No longer trusted: {0}. Its Java language servers run in lightweight mode (nothing of the project runs)',
     zh: '已取消信任 {0}：它的 Java 語言伺服器改用輕量模式（不會執行專案裡的任何東西）',
   },
+  agentQueriesOff: {
+    en: 'Agents cannot ask the language server: turn on the setting "Let agents ask the language server" first',
+    zh: 'agent 現在不能查語言伺服器：請先打開設定「Let agents ask the language server」',
+  },
+  instructionsCopied: {
+    en: "Copied how agents ask the Java language server: paste it into the project's CLAUDE.md or AGENTS.md",
+    zh: '已複製 agent 查 Java 語言伺服器的說明：貼進專案的 CLAUDE.md 或 AGENTS.md',
+  },
+  clipboardFailed: { en: 'Could not write to the clipboard; here is the text:', zh: '無法寫入剪貼簿，內容如下：' },
   barStarting: { en: 'Java · starting', zh: 'Java · 啟動中' },
   barRunning: { en: 'Java · {0} running', zh: 'Java · {0} 個執行中' },
   barIdleTip: {
@@ -198,8 +208,15 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   // Settings changed: resolve again; a server whose launch would differ restarts, the rest just get
   // the new java.* settings (e.g. project JDKs).
+  /** Servers whose JDK needs were checked for agents' answers (readyFor). */
+  const jdkChecked = new WeakSet<Hub>()
   async function reloadRuntime(): Promise<void> {
     base = null
+    // The JDKs found may have changed (one was just installed): agents' JDK notes are checked again.
+    for (const hub of hubs.values()) {
+      jdkChecked.delete(hub)
+      hub.jdkNote = null
+    }
     let next: BaseRuntime
     try {
       next = await getBase()
@@ -311,7 +328,18 @@ export default function activate(orca: OrcaWorkerApi): void {
   /** Waits for `hub` to finish starting, for an agent's question; a QueryError says why it cannot answer yet. */
   async function readyFor(hub: Hub): Promise<Hub> {
     hub.idleSince = Date.now()
-    if (await hub.whenReady(AGENT_WAIT_MS)) return hub
+    if (await hub.whenReady(AGENT_WAIT_MS)) {
+      // Once per server: a project that needs a newer JDK than this machine has only shows the
+      // person a status bar offer; tell agents too, or they only see version errors.
+      if (!jdkChecked.has(hub)) {
+        jdkChecked.add(hub)
+        const need = await jdkNeed(hub).catch(() => null)
+        hub.jdkNote = need
+          ? `Note: this project needs JDK ${need.need}, but the newest JDK found for it on this machine is ${need.have}, so expect errors about the Java version. The person can install one from the Java editor's status bar (or set the project JDK settings).`
+          : null
+      }
+      return hub
+    }
     if (!hub.alive) throw new QueryError(`The Java language server for ${hub.root} stopped: ${hub.statusText}`)
     throw new QueryError(`The Java language server for ${hub.root} is still starting (${hub.statusText}). Ask again in a minute.`)
   }
@@ -856,12 +884,16 @@ export default function activate(orca: OrcaWorkerApi): void {
   const scheduleAgentQueries = () => (agentQueriesUpdate = agentQueriesUpdate.then(updateAgentQueries, updateAgentQueries))
   void scheduleAgentQueries()
   stopQueries = () => stopAgentQueries?.()
-  orca.panels.handle('agentQueryInfo', () => {
-    const script = path.join(agentDir(stateRoot()), 'orca-java.mjs')
-    // On Windows agents run commands in Git Bash, PowerShell or cmd: `node "C:/…/orca-java.mjs"` works
-    // in all three (Git Bash drops the backslashes of an unquoted Windows path).
-    const command = process.platform === 'win32' ? `node "${script.split(path.sep).join('/')}"` : path.join(agentDir(stateRoot()), 'orca-java')
-    return { enabled: !!stopAgentQueries, command, script, usage: USAGE }
+  const agentScript = () => path.join(agentDir(stateRoot()), 'orca-java.mjs')
+  // On Windows agents run commands in Git Bash, PowerShell or cmd: `node "C:/…/orca-java.mjs"` works
+  // in all three (Git Bash drops the backslashes of an unquoted Windows path).
+  const agentCommand = () => (process.platform === 'win32' ? `node "${agentScript().split(path.sep).join('/')}"` : path.join(agentDir(stateRoot()), 'orca-java'))
+  orca.panels.handle('agentQueryInfo', () => ({ enabled: !!stopAgentQueries, command: agentCommand(), script: agentScript(), usage: USAGE }))
+  // The same text from Orca's command palette: agents first, so no Java tab needs to be open.
+  orca.commands.register('copyAgentInstructions', async () => {
+    if (!stopAgentQueries) return t(M.agentQueriesOff)
+    const text = agentInstructionsText(agentCommand(), USAGE)
+    return (await writeClipboard(text)) ? t(M.instructionsCopied) : `${t(M.clipboardFailed)}\n\n${text}`
   })
 
   // The project view (src/worker/projectTree.ts): modules, source folders, packages, libraries.
@@ -990,6 +1022,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('jdkCheck', async (input, context) => {
     const hub = panelHub.get(sessionKey(input, context))
     if (!hub || !adoptiumPlatform()) return null
+    return jdkNeed(hub)
+  })
+  /** The newest Java level a project needs that no JDK found can build, with the JDK it gets now; null when all is well. */
+  async function jdkNeed(hub: Hub): Promise<{ need: number; have: number; downloading: boolean } | null> {
     const exec = (command: string, args: unknown[]) => hub.request('workspace/executeCommand', { command, arguments: args }, 60_000)
     const have = new Set(((await getBase().catch(() => null))?.runtimes ?? []).map((r) => javaLevel(r.name.replace(/^JavaSE-/, ''))))
     const projects = ((await exec('java.project.getAll', []).catch(() => [])) ?? []) as string[]
@@ -1007,7 +1043,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       }
     }
     return need ? { need, have: current, downloading: jdkDownloads.has(need) } : null
-  })
+  }
   const jdkDownloads = new Set<number>()
   orca.panels.handle('jdkDownload', async (input) => {
     const feature = Number((input as { feature?: unknown } | undefined)?.feature)
@@ -1262,6 +1298,13 @@ export default function activate(orca: OrcaWorkerApi): void {
         .sort((a, b) => b.path.length - a.path.length)[0]?.path ?? null,
     enabled: async () => ((await orca.settings.get()) as Settings).agentDiagnostics !== 'off',
     log,
+    startFor: (file) => {
+      void projectOf(file)
+        .then((root) => (root ? agentHub(root) : null))
+        .catch(() => {
+          // Still starting after the wait, or it failed: the next edit tries again.
+        })
+    },
   })
   orca.hooks.on('agent.tool.before', (event) => agents.before(event as ToolEvent))
   orca.hooks.on('agent.tool.after', (event) => agents.after(event as ToolEvent))

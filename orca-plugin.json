@@ -3,7 +3,7 @@
   "id": "brewhale",
   "publisher": "xclas721",
   "name": "Brewhale — Java for Orca",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Java for Orca's coding agents and the people who check their work. Agents ask Eclipse JDT LS through MCP tools and a command (definitions, callers, references, compile errors), and a project's server starts only when asked. Switch a .java tab to the Java view when you want the full editor: completion, refactoring, run, debug, tests and coverage, with Maven, Gradle and Lombok.",
   "author": {
     "name": "xclas721",
@@ -17,6 +17,11 @@
     "alt": "Brewhale: a whale carrying a coffee bean, with the words Java for Orca"
   },
   "screenshots": [
+    {
+      "path": "assets/store/agent.png",
+      "alt": "An agent's shell in Orca asking orca-java for the references of a method, a file's outline and the compile errors of a file it just wrote",
+      "caption": "Agents ask the language server"
+    },
     {
       "path": "assets/store/completion.png",
       "alt": "The Java editor showing completion for a Lombok class, with parameter name hints and Run and Debug links above main",
@@ -70,7 +75,7 @@
       {
         "key": "language",
         "title": "Display language",
-        "description": "The language of this plugin's menus, panels and messages. auto follows Orca's language: Traditional Chinese for Chinese, English otherwise. Applies to tabs opened afterwards. Diagnostics and quick fixes come from the language server and stay in English.",
+        "description": "The language of this plugin's menus, panels and messages. auto follows Orca's language: Traditional Chinese for Chinese, English otherwise. Applies to Orca's status bar at once and to Java tabs opened afterwards. Diagnostics and quick fixes come from the language server and stay in English.",
         "type": "string",
         "enum": [
           "auto",
@@ -273,7 +278,7 @@
       {
         "key": "agentDiagnostics",
         "title": "Tell agents about compile errors",
-        "description": "When an agent in an Orca terminal (Claude Code) edits Java files and leaves new compile errors, its next tool call is stopped once and the agent is shown the errors, with file, line and source line; making the call again goes ahead. Only errors the edit added count, in any file of the project. Works while the project has a Java tab open (its language server runs then).",
+        "description": "When an agent in an Orca terminal (Claude Code) edits Java files and leaves new compile errors, its next tool call is stopped once and the agent is shown the errors, with file, line and source line; making the call again goes ahead. Only errors the edit added count, in any file of the project. When the project's language server is not running yet, the first edit starts it and checking begins with the next one.",
         "type": "string",
         "enum": [
           "tell",
@@ -332,6 +337,10 @@
       {
         "id": "runtimeInfo",
         "title": "Java: Show Runtime Info"
+      },
+      {
+        "id": "copyAgentInstructions",
+        "title": "Java: Copy Agent Instructions"
       },
       {
         "id": "trustWorkspace",

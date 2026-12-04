@@ -3,6 +3,47 @@ import { readFile as readFile3, realpath as realpath4, rm as rm4, stat as stat2 
 import path22 from "node:path";
 import { fileURLToPath as fileURLToPath5, pathToFileURL as pathToFileURL4 } from "node:url";
 
+// src/agentText.ts
+var ORDER = { error: 0, warning: 1, info: 2, hint: 3 };
+var plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+function counts(problems) {
+  const errors = problems.filter((p) => p.severity === "error").length;
+  const warnings = problems.filter((p) => p.severity === "warning").length;
+  return [plural(errors, "error"), plural(warnings, "warning")].join(", ");
+}
+function problemsText(files, options = {}) {
+  const max = options.max ?? 200;
+  const wanted = (p) => options.includeWarnings !== false || p.severity === "error";
+  const all = files.flatMap((file) => file.problems.filter(wanted).map((problem) => ({ path: file.path, problem })));
+  if (!all.length) return `No Java problems in ${options.scope ?? "these files"}.`;
+  all.sort((a, b) => ORDER[a.problem.severity] - ORDER[b.problem.severity] || a.path.localeCompare(b.path) || a.problem.line - b.problem.line || a.problem.column - b.problem.column);
+  const shown = all.slice(0, max);
+  const lines2 = [`Java problems in ${options.scope ?? "these files"} (${counts(all.map((a) => a.problem))}):`];
+  for (const { path: path23, problem } of shown) {
+    const code = problem.code ? ` [${problem.code}]` : "";
+    lines2.push(`${path23}:${problem.line}:${problem.column}: ${problem.severity}: ${problem.message.split("\n")[0]}${code}`);
+    if (problem.text?.trim()) lines2.push(`    ${problem.text.trim()}`);
+  }
+  if (all.length > shown.length) lines2.push(`\u2026 and ${all.length - shown.length} more`);
+  return lines2.join("\n");
+}
+function agentInstructionsText(command, usage) {
+  const quoted = command.includes('"') || !/\s/.test(command) ? command : `"${command}"`;
+  return [
+    "## Java language server",
+    "",
+    `The Java language server in Orca answers questions about this code. Run \`${quoted} <command>\`:`,
+    "",
+    usage.split("\n").slice(2).map((line) => line.replace(/^  orca-java /, `  ${quoted} `)).join("\n"),
+    "",
+    "Use it instead of grep to find where something is declared, every place that uses or calls it, what type a name has,",
+    "and whether the code compiles right now.",
+    "- Before changing, renaming or deleting a method, field or type, list its uses with `references` (or `callers`).",
+    "- After editing Java files, run `problems --errors` before building or running tests.",
+    "Agents that Orca starts also have the same queries as MCP tools (java_definition, java_references, java_problems, ...)."
+  ].join("\n");
+}
+
 // src/protocol.ts
 var STATUS = "orca-java/status";
 var REVEAL = "orca-java/reveal";
@@ -2388,9 +2429,11 @@ var Hub = class {
   }
   /** For agents (in English): why answers from this server are limited. */
   limits() {
-    if (!this.runtime?.lightweight) return null;
+    if (!this.runtime?.lightweight) return this.jdkNote;
     return this.runtime.untrusted ? `Note: the person has not trusted this project in Orca, so its language server runs in lightweight mode (no build import): no type errors, and references, callers and types are only found within the sources. They can trust it with "Java: Trust Current Workspace" in Orca's command palette.` : "Note: the language server runs in lightweight mode (the launchMode setting): no build import, so no type errors, and answers come from the sources alone.";
   }
+  /** For agents: the project needs a newer JDK than the machine has (set by the worker once the server is ready). */
+  jdkNote = null;
   /** The client capabilities an agent's question started this server with (no tab yet), as JSON. */
   agentCapabilities = null;
   readyWaiters = [];
@@ -4800,33 +4843,6 @@ async function writeClipboard(text, platform = process.platform) {
 import { readFileSync as readFileSync6 } from "node:fs";
 import path14 from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
-
-// src/agentText.ts
-var ORDER = { error: 0, warning: 1, info: 2, hint: 3 };
-var plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-function counts(problems) {
-  const errors = problems.filter((p) => p.severity === "error").length;
-  const warnings = problems.filter((p) => p.severity === "warning").length;
-  return [plural(errors, "error"), plural(warnings, "warning")].join(", ");
-}
-function problemsText(files, options = {}) {
-  const max = options.max ?? 200;
-  const wanted = (p) => options.includeWarnings !== false || p.severity === "error";
-  const all = files.flatMap((file) => file.problems.filter(wanted).map((problem) => ({ path: file.path, problem })));
-  if (!all.length) return `No Java problems in ${options.scope ?? "these files"}.`;
-  all.sort((a, b) => ORDER[a.problem.severity] - ORDER[b.problem.severity] || a.path.localeCompare(b.path) || a.problem.line - b.problem.line || a.problem.column - b.problem.column);
-  const shown = all.slice(0, max);
-  const lines2 = [`Java problems in ${options.scope ?? "these files"} (${counts(all.map((a) => a.problem))}):`];
-  for (const { path: path23, problem } of shown) {
-    const code = problem.code ? ` [${problem.code}]` : "";
-    lines2.push(`${path23}:${problem.line}:${problem.column}: ${problem.severity}: ${problem.message.split("\n")[0]}${code}`);
-    if (problem.text?.trim()) lines2.push(`    ${problem.text.trim()}`);
-  }
-  if (all.length > shown.length) lines2.push(`\u2026 and ${all.length - shown.length} more`);
-  return lines2.join("\n");
-}
-
-// src/worker/agentWatch.ts
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 var WAIT_IN_HOOK_MS = 1500;
 var QUIET_MS = 700;
@@ -4902,7 +4918,12 @@ function createAgentWatch(host) {
     if (files.length) session.editStartedAt = Date.now();
     for (const file of files) {
       const hub = hubOf(path14.resolve(file));
-      if (hub && !session.baselines.has(hub)) session.baselines.set(hub, errorsOf(hub.problems(1e5).files));
+      if (!hub) {
+        host.startFor?.(path14.resolve(file));
+        continue;
+      }
+      hub.idleSince = Date.now();
+      if (hub.ready && !session.baselines.has(hub)) session.baselines.set(hub, errorsOf(hub.problems(1e5).files));
     }
   }
   function after(event) {
@@ -5357,7 +5378,7 @@ async function handle(message) {
       protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[VERSIONS.length - 1],
       capabilities: { tools: {} },
       serverInfo: { name: 'orca-java', version: '1' },
-      instructions: 'Answers from the Java language server in Orca. The first question about a project starts its server, which can take a minute; unsaved changes in Java editor tabs are included. Prefer these tools over grep for Java declarations, uses, callers, types and compile errors.',
+      instructions: 'Answers from the Java language server in Orca. The first question about a project starts its server, which can take a minute; unsaved changes in Java editor tabs are included. Prefer these tools over grep for Java declarations, uses, callers, types and compile errors. Before changing, renaming or deleting a method, field or type, list its uses with java_references (or java_callers). After editing Java files, check java_problems with errorsOnly before building or running tests.',
     })
   }
   if (method === 'ping') return reply({})
@@ -6315,6 +6336,15 @@ var M10 = messages({
     en: "No longer trusted: {0}. Its Java language servers run in lightweight mode (nothing of the project runs)",
     zh: "\u5DF2\u53D6\u6D88\u4FE1\u4EFB {0}\uFF1A\u5B83\u7684 Java \u8A9E\u8A00\u4F3A\u670D\u5668\u6539\u7528\u8F15\u91CF\u6A21\u5F0F\uFF08\u4E0D\u6703\u57F7\u884C\u5C08\u6848\u88E1\u7684\u4EFB\u4F55\u6771\u897F\uFF09"
   },
+  agentQueriesOff: {
+    en: 'Agents cannot ask the language server: turn on the setting "Let agents ask the language server" first',
+    zh: "agent \u73FE\u5728\u4E0D\u80FD\u67E5\u8A9E\u8A00\u4F3A\u670D\u5668\uFF1A\u8ACB\u5148\u6253\u958B\u8A2D\u5B9A\u300CLet agents ask the language server\u300D"
+  },
+  instructionsCopied: {
+    en: "Copied how agents ask the Java language server: paste it into the project's CLAUDE.md or AGENTS.md",
+    zh: "\u5DF2\u8907\u88FD agent \u67E5 Java \u8A9E\u8A00\u4F3A\u670D\u5668\u7684\u8AAA\u660E\uFF1A\u8CBC\u9032\u5C08\u6848\u7684 CLAUDE.md \u6216 AGENTS.md"
+  },
+  clipboardFailed: { en: "Could not write to the clipboard; here is the text:", zh: "\u7121\u6CD5\u5BEB\u5165\u526A\u8CBC\u7C3F\uFF0C\u5167\u5BB9\u5982\u4E0B\uFF1A" },
   barStarting: { en: "Java \xB7 starting", zh: "Java \xB7 \u555F\u52D5\u4E2D" },
   barRunning: { en: "Java \xB7 {0} running", zh: "Java \xB7 {0} \u500B\u57F7\u884C\u4E2D" },
   barIdleTip: {
@@ -6410,8 +6440,13 @@ function activate(orca) {
       if (closing.get(key2) === done) closing.delete(key2);
     }
   }
+  const jdkChecked = /* @__PURE__ */ new WeakSet();
   async function reloadRuntime() {
     base = null;
+    for (const hub of hubs.values()) {
+      jdkChecked.delete(hub);
+      hub.jdkNote = null;
+    }
     let next;
     try {
       next = await getBase();
@@ -6512,7 +6547,14 @@ function activate(orca) {
   }
   async function readyFor(hub) {
     hub.idleSince = Date.now();
-    if (await hub.whenReady(AGENT_WAIT_MS)) return hub;
+    if (await hub.whenReady(AGENT_WAIT_MS)) {
+      if (!jdkChecked.has(hub)) {
+        jdkChecked.add(hub);
+        const need = await jdkNeed(hub).catch(() => null);
+        hub.jdkNote = need ? `Note: this project needs JDK ${need.need}, but the newest JDK found for it on this machine is ${need.have}, so expect errors about the Java version. The person can install one from the Java editor's status bar (or set the project JDK settings).` : null;
+      }
+      return hub;
+    }
     if (!hub.alive) throw new QueryError(`The Java language server for ${hub.root} stopped: ${hub.statusText}`);
     throw new QueryError(`The Java language server for ${hub.root} is still starting (${hub.statusText}). Ask again in a minute.`);
   }
@@ -7002,10 +7044,15 @@ function activate(orca) {
   const scheduleAgentQueries = () => agentQueriesUpdate = agentQueriesUpdate.then(updateAgentQueries, updateAgentQueries);
   void scheduleAgentQueries();
   stopQueries = () => stopAgentQueries?.();
-  orca.panels.handle("agentQueryInfo", () => {
-    const script = path22.join(agentDir(stateRoot()), "orca-java.mjs");
-    const command = process.platform === "win32" ? `node "${script.split(path22.sep).join("/")}"` : path22.join(agentDir(stateRoot()), "orca-java");
-    return { enabled: !!stopAgentQueries, command, script, usage: USAGE };
+  const agentScript = () => path22.join(agentDir(stateRoot()), "orca-java.mjs");
+  const agentCommand = () => process.platform === "win32" ? `node "${agentScript().split(path22.sep).join("/")}"` : path22.join(agentDir(stateRoot()), "orca-java");
+  orca.panels.handle("agentQueryInfo", () => ({ enabled: !!stopAgentQueries, command: agentCommand(), script: agentScript(), usage: USAGE }));
+  orca.commands.register("copyAgentInstructions", async () => {
+    if (!stopAgentQueries) return t(M10.agentQueriesOff);
+    const text = agentInstructionsText(agentCommand(), USAGE);
+    return await writeClipboard(text) ? t(M10.instructionsCopied) : `${t(M10.clipboardFailed)}
+
+${text}`;
   });
   orca.panels.handle("projectTree", async (input, context) => {
     const hub = panelHub.get(sessionKey(input, context));
@@ -7112,6 +7159,9 @@ function activate(orca) {
   orca.panels.handle("jdkCheck", async (input, context) => {
     const hub = panelHub.get(sessionKey(input, context));
     if (!hub || !adoptiumPlatform()) return null;
+    return jdkNeed(hub);
+  });
+  async function jdkNeed(hub) {
     const exec = (command, args) => hub.request("workspace/executeCommand", { command, arguments: args }, 6e4);
     const have = new Set(((await getBase().catch(() => null))?.runtimes ?? []).map((r) => javaLevel(r.name.replace(/^JavaSE-/, ""))));
     const projects = await exec("java.project.getAll", []).catch(() => []) ?? [];
@@ -7128,7 +7178,7 @@ function activate(orca) {
       }
     }
     return need ? { need, have: current2, downloading: jdkDownloads.has(need) } : null;
-  });
+  }
   const jdkDownloads = /* @__PURE__ */ new Set();
   orca.panels.handle("jdkDownload", async (input) => {
     const feature = Number(input?.feature);
@@ -7336,7 +7386,11 @@ function activate(orca) {
     hubs: () => hubs.values(),
     workspaceOf: async (file) => (await workspaces()).filter((w) => inside(w.path, file)).sort((a, b) => b.path.length - a.path.length)[0]?.path ?? null,
     enabled: async () => (await orca.settings.get()).agentDiagnostics !== "off",
-    log
+    log,
+    startFor: (file) => {
+      void projectOf(file).then((root) => root ? agentHub(root) : null).catch(() => {
+      });
+    }
   });
   orca.hooks.on("agent.tool.before", (event) => agents.before(event));
   orca.hooks.on("agent.tool.after", (event) => agents.after(event));

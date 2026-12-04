@@ -4,8 +4,9 @@
 // the agent a denial's reason; `agent.tool.after` tells us an edit happened.
 //
 // Only errors that were not there before the edit count, in any file of the project (a changed
-// signature breaks its callers). The project's language server must be running, which it is
-// while one of its Java files is open in the Java editor or for 10 minutes after an agent's question.
+// signature breaks its callers). The check needs the project's language server: when an agent edits
+// a Java file of a project with none running, one is started for it in the background, and the
+// agent's edits are checked from the next one on (the first has nothing to compare with).
 //
 // Known issue: on Windows (Orca 1.4.286 and 1.4.287) Orca's hook binary answers Claude Code with
 // `{}` without waiting for plugins, so the denial never reaches the agent:
@@ -80,6 +81,8 @@ export type AgentWatchHost = {
   workspaceOf: (file: string) => Promise<string | null>
   enabled: () => Promise<boolean>
   log: (line: string) => void
+  /** Starts the language server of the project `file` is in, in the background (none is running). */
+  startFor?: (file: string) => void
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -123,7 +126,13 @@ export function createAgentWatch(host: AgentWatchHost) {
     if (files.length) session.editStartedAt = Date.now()
     for (const file of files) {
       const hub = hubOf(path.resolve(file))
-      if (hub && !session.baselines.has(hub)) session.baselines.set(hub, errorsOf(hub.problems(100_000).files))
+      if (!hub) {
+        host.startFor?.(path.resolve(file))
+        continue
+      }
+      // An agent at work keeps its project's server from being stopped as idle.
+      hub.idleSince = Date.now()
+      if (hub.ready && !session.baselines.has(hub)) session.baselines.set(hub, errorsOf(hub.problems(100_000).files))
     }
   }
 

@@ -148,3 +148,25 @@ export function outputText(output: string, maxLines = 300): string {
   if (lines.length <= maxLines) return lines.join('\n')
   return [`… ${lines.length - maxLines} earlier lines left out`, ...lines.slice(-maxLines)].join('\n')
 }
+
+/** For an agent's instructions file (CLAUDE.md, AGENTS.md): how to ask the language server. */
+export function agentInstructionsText(command: string, usage: string): string {
+  const quoted = command.includes('"') || !/\s/.test(command) ? command : `"${command}"`
+  return [
+    '## Java language server',
+    '',
+    `The Java language server in Orca answers questions about this code. Run \`${quoted} <command>\`:`,
+    '',
+    usage
+      .split('\n')
+      .slice(2)
+      .map((line) => line.replace(/^  orca-java /, `  ${quoted} `))
+      .join('\n'),
+    '',
+    'Use it instead of grep to find where something is declared, every place that uses or calls it, what type a name has,',
+    'and whether the code compiles right now.',
+    '- Before changing, renaming or deleting a method, field or type, list its uses with `references` (or `callers`).',
+    '- After editing Java files, run `problems --errors` before building or running tests.',
+    'Agents that Orca starts also have the same queries as MCP tools (java_definition, java_references, java_problems, ...).',
+  ].join('\n')
+}

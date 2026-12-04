@@ -125,11 +125,13 @@ export class Hub {
 
   /** For agents (in English): why answers from this server are limited. */
   limits(): string | null {
-    if (!this.runtime?.lightweight) return null
+    if (!this.runtime?.lightweight) return this.jdkNote
     return this.runtime.untrusted
       ? 'Note: the person has not trusted this project in Orca, so its language server runs in lightweight mode (no build import): no type errors, and references, callers and types are only found within the sources. They can trust it with "Java: Trust Current Workspace" in Orca\'s command palette.'
       : 'Note: the language server runs in lightweight mode (the launchMode setting): no build import, so no type errors, and answers come from the sources alone.'
   }
+  /** For agents: the project needs a newer JDK than the machine has (set by the worker once the server is ready). */
+  jdkNote: string | null = null
   /** The client capabilities an agent's question started this server with (no tab yet), as JSON. */
   private agentCapabilities: string | null = null
   private readonly readyWaiters: Array<(ready: boolean) => void> = []

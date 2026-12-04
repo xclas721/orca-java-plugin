@@ -3,7 +3,7 @@
 
 import * as monaco from './monaco'
 import type { Range } from '../protocol'
-import { packageOf, problemsText, qualifiedName, referenceText, type AgentProblemFile, type AgentSeverity } from '../agentText'
+import { agentInstructionsText, packageOf, problemsText, qualifiedName, referenceText, type AgentProblemFile, type AgentSeverity } from '../agentText'
 import { pathAt, type DocumentSymbol, type SymbolSource } from './outline'
 import { copyText } from './clipboard'
 import { messages, t } from '../i18n'
@@ -57,25 +57,6 @@ export async function copyForAgent(text: string, notify: (text: string, error?: 
   const first = text.split('\n')[0]
   notify(ok ? t(M.copied, first.length > 80 ? `${first.slice(0, 80)}… (${t(M.lines, text.split('\n').length)})` : first) : t(M.copyFailed), !ok)
   return ok
-}
-
-/** For an agent's instructions file (CLAUDE.md, AGENTS.md): how to ask the language server. */
-export function agentInstructionsText(command: string, usage: string): string {
-  const quoted = command.includes('"') || !/\s/.test(command) ? command : `"${command}"`
-  return [
-    '## Java language server',
-    '',
-    `The Java language server running in Orca answers questions about this code. Run \`${quoted} <command>\`:`,
-    '',
-    usage
-      .split('\n')
-      .slice(2)
-      .map((line) => line.replace(/^  orca-java /, `  ${quoted} `))
-      .join('\n'),
-    '',
-    'Use it instead of grep to find where something is declared, every place that uses or calls it (before renaming,',
-    'changing or deleting it), what type a name has, and whether the code compiles right now (after editing).',
-  ].join('\n')
 }
 
 export function registerAgentCopy(host: AgentCopyHost) {

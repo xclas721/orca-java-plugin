@@ -246,18 +246,19 @@ References／Implementations Code Lens 點了會開 peek。
   `definition`、`references`、`callers`、`implementations`、`subtypes`、`supertypes`、`hover`、`outline`、`symbols`、`problems`（`--errors` 只列錯誤）、`api-changes`。
   位置寫成 `檔案:行[:欄|:名稱]`，路徑相對於 agent 所在的資料夾，回答也是；分頁裡還沒存的修改算在內。
   agent 剛在硬碟上改完檔案就問，會先把變更交給語言伺服器；`problems` 還會等增量建置和開著的檔案重新檢查完，所以列的是改完之後的問題。
-  F1「Java：複製給 agent 的說明」複製一段含完整路徑的用法，貼進專案的 `CLAUDE.md`／`AGENTS.md`，agent 就知道有這個指令。
+  Orca 命令面板的 **Java: Copy Agent Instructions**（Java 編輯器裡的 F1 也有）複製一段含完整路徑的用法，貼進專案的 `CLAUDE.md`／`AGENTS.md`，agent 就知道有這個指令。
   同樣的查詢也是 MCP 工具（`java_definition`、`java_references`、`java_callers`、`java_problems`…，`src/worker/agentMcp.ts`）：
   manifest 的 `contributes.mcpServers` 讓 Orca 把它交給它啟動的 agent（設定 → MCP servers 的 From plugins）。manifest 沒有插件資料夾變數，
   所以宣告的是 `node -e <一小段啟動程式>`，由它到狀態資料夾找 worker 寫好的 `mcp.mjs`；需要 PATH 上有 `node`。
   從一個放了好幾個專案的資料夾（例如 repo 根目錄）問 `problems`、`symbols`、`api-changes`，會把底下每個專案都算進去。
   只讀不改；只聽 `127.0.0.1`，要帶 token（`endpoint.json`，在只有你讀得到的資料夾），Host 不對或不是 JSON 的請求一律 404，
   所以網頁打不進來。不要的話關掉設定 **Let agents ask the language server**。不用開分頁：問到的專案沒有語言伺服器就先替它啟動（見最上面「平常只服務 agent」）。
-  路徑以 Orca workspace 為基準，也就是 agent 工作的資料夾；內容一律英文。
+  路徑以 Orca workspace 為基準，也就是 agent 工作的資料夾；內容一律英文。專案需要的 Java 版本比電腦上找得到的 JDK 都新時，
+  回答最後會加一行說明，agent 才知道版本錯誤的原因（人可以從 Java 編輯器的狀態列下載）。
   分頁寫不進剪貼簿時，改由 worker 用系統指令寫（Windows 的 `Set-Clipboard`、macOS 的 `pbcopy`、Linux 的 `wl-copy`／`xclip`／`xsel`）。
 - **告訴 agent 編譯錯誤**（設定 `agentDiagnostics`，預設開）：Orca 終端機裡的 Claude Code 改了 `.java` 之後，
   如果專案多了新的編譯錯誤，就攔下它的下一個工具呼叫一次，把錯誤當成理由給它看；再呼叫一次就照常執行。
-  只算這次修改新增的錯誤（包括其他檔案因此壞掉的），修改前就有的不算。專案的語言伺服器要在跑（有 Java 分頁開著，或 agent 最近 10 分鐘內問過它）。
+  只算這次修改新增的錯誤（包括其他檔案因此壞掉的），修改前就有的不算。專案的語言伺服器還沒在跑時，第一次修改會先在背景替它啟動，從之後的修改開始檢查。
 
   **已知問題：Windows 上目前沒有效果。** Orca 1.4.286／1.4.287 的 Windows hook 程式 `orca-agent-hook.exe`
   不等插件的決定，一律回 `{}` 給 Claude Code：插件收得到事件、也算出錯誤並回了拒絕，但 agent 照樣執行。
@@ -276,7 +277,7 @@ References／Implementations Code Lens 點了會開 peek。
 - **Java: Show Runtime Info**：JDT LS、執行它的 Java、Lombok（以及為什麼選這個版本）、專案 JDK、工作資料位置，以及每個專案用的框架和版本（Spring Boot、JUnit、Lombok… 從建置解析出的 classpath 認出來）。Enter 複製全部。
 
 Orca 的指令面板另外有 **Java: Restart Language Servers**（全部專案）、**Java: Show Runtime Info**（也是點狀態列「Java」的動作），
-以及 **Java: Trust Current Workspace**／**Java: Stop Trusting Current Workspace**。
+**Java: Copy Agent Instructions**（給一般終端機的 agent 的用法），以及 **Java: Trust Current Workspace**／**Java: Stop Trusting Current Workspace**。
 
 ## 建置與開發
 

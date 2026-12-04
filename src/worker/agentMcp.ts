@@ -98,7 +98,7 @@ async function handle(message) {
       protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[VERSIONS.length - 1],
       capabilities: { tools: {} },
       serverInfo: { name: 'orca-java', version: '1' },
-      instructions: 'Answers from the Java language server in Orca. The first question about a project starts its server, which can take a minute; unsaved changes in Java editor tabs are included. Prefer these tools over grep for Java declarations, uses, callers, types and compile errors.',
+      instructions: 'Answers from the Java language server in Orca. The first question about a project starts its server, which can take a minute; unsaved changes in Java editor tabs are included. Prefer these tools over grep for Java declarations, uses, callers, types and compile errors. Before changing, renaming or deleting a method, field or type, list its uses with java_references (or java_callers). After editing Java files, check java_problems with errorsOnly before building or running tests.',
     })
   }
   if (method === 'ping') return reply({})

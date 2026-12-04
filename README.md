@@ -6,7 +6,7 @@ Java for [Orca](https://github.com/stablyai/orca)'s coding agents and for the pe
 
 [中文說明](#中文說明)
 
-![Completion in a Lombok class, with inlay hints and Run | Debug lenses](assets/screenshots/completion.png)
+![An agent's shell in Orca asking orca-java for the references of a method, a file's outline and the compile errors of a file it just wrote](assets/screenshots/agent.png)
 
 ## How it works
 
@@ -45,6 +45,8 @@ Java for [Orca](https://github.com/stablyai/orca)'s coding agents and for the pe
 - A project view with modules, source folders and the libraries your build resolved, and which dependency brings each one in.
 - Reads the project's `.vscode/settings.json` (the `java.*` keys), `.editorconfig` and IntelliJ's shared code style, so you share settings with colleagues on other editors.
 
+![Completion in a Lombok class, with inlay hints and Run | Debug lenses](assets/screenshots/completion.png)
+
 ![Paused at a breakpoint, with the variables of the current frame](assets/screenshots/debug.png)
 
 ![Test results: passed, failed with expected and actual values, and skipped](assets/screenshots/tests.png)
@@ -67,7 +69,7 @@ In a terminal where the `orca` CLI is available:
 orca plugin install xclas721/orca-java-plugin
 ```
 
-Orca lists what the plugin needs (it runs a worker that starts the language servers and stays running while the plugin is enabled, so agents can ask at any time) and prints the same command with `--approve <fingerprint>`; run that to install. Without a version Orca installs the newest release; to pin one, add it, for example `xclas721/orca-java-plugin@v0.1.6`. Update with `orca plugin update`.
+Orca lists what the plugin needs (it runs a worker that starts the language servers and stays running while the plugin is enabled, so agents can ask at any time) and prints the same command with `--approve <fingerprint>`; run that to install. Without a version Orca installs the newest release; to pin one, add it, for example `xclas721/orca-java-plugin@v0.1.7`. Update with `orca plugin update`.
 
 Requirements: Orca 1.4.280 or newer; Windows, macOS or Linux (glibc) on x64 or arm64. The MCP tools need `node` on your `PATH`.
 
@@ -78,7 +80,7 @@ Requirements: Orca 1.4.280 or newer; Windows, macOS or Linux (glibc) on x64 or a
 3. To read, run or debug code yourself, open a `.java` file and switch the tab's view to **Java (JDT LS)**.
 4. The first time a language server is needed, the plugin downloads a pinned JDT LS, a Java runtime for it, Lombok, java-debug and the test runner (about 140 MB, each checked against its SHA-256) into `%LOCALAPPDATA%\orca-java` (Windows), `~/Library/Caches/orca-java` (macOS) or `~/.cache/orca-java` (Linux). Your project still builds with your own JDK.
 5. In the Java editor, its status bar shows the language server's state; click it for Restart, Clean Workspace, Reload Projects, Show Runtime Info and trust. **▶ Run** opens the run menu, and the project's error and warning counts open the problems panel.
-6. More commands are in the editor's context menu, including its **Command Palette** (F1 inside the editor is taken by Orca). To let agents in plain terminals use `orca-java`, run **Java: Copy Agent Instructions** and paste the text into your project's `CLAUDE.md` or `AGENTS.md`.
+6. More commands are in the editor's context menu, including its **Command Palette** (F1 inside the editor is taken by Orca). To let agents in plain terminals use `orca-java`, run **Java: Copy Agent Instructions** from Orca's command palette and paste the text into your project's `CLAUDE.md` or `AGENTS.md`.
 
 | | Keys |
 | --- | --- |
@@ -166,7 +168,7 @@ How it works, every setting and the test suites are described (in Traditional Ch
 orca plugin install xclas721/orca-java-plugin
 ```
 
-Orca 會列出插件需要的權限（它會執行 worker 來啟動語言伺服器，插件啟用期間 worker 一直執行，agent 才隨時問得到），並印出加上 `--approve <fingerprint>` 的同一個指令，執行那行就會安裝。沒指定版本時裝最新版；要固定版本就加上去，例如 `xclas721/orca-java-plugin@v0.1.6`。更新用 `orca plugin update`。
+Orca 會列出插件需要的權限（它會執行 worker 來啟動語言伺服器，插件啟用期間 worker 一直執行，agent 才隨時問得到），並印出加上 `--approve <fingerprint>` 的同一個指令，執行那行就會安裝。沒指定版本時裝最新版；要固定版本就加上去，例如 `xclas721/orca-java-plugin@v0.1.7`。更新用 `orca plugin update`。
 
 需求：Orca 1.4.280 以上；Windows、macOS、Linux（glibc），x64 或 arm64。MCP 工具需要 PATH 上有 `node`。
 
@@ -177,7 +179,7 @@ Orca 會列出插件需要的權限（它會執行 worker 來啟動語言伺服�
 3. 要自己看程式、執行或除錯時，打開 `.java` 檔，把分頁的檢視切成 **Java (JDT LS)**。
 4. 第一次需要語言伺服器時，會下載固定版本的 JDT LS、執行它用的 Java、Lombok、java-debug 和測試執行器（約 140 MB，每個都比對 SHA-256），放在 `%LOCALAPPDATA%\orca-java`（Windows）、`~/Library/Caches/orca-java`（macOS）或 `~/.cache/orca-java`（Linux）。專案仍然用你自己的 JDK 編譯。
 5. Java 編輯器的狀態列顯示語言伺服器的狀態，點下去有重新啟動、清除工作資料、重新載入專案設定、執行環境資訊和信任設定；**▶ 執行**是執行選單；專案的錯誤與警告數量點了開問題面板。
-6. 其他指令在編輯器的右鍵選單，包括裡面的 **命令選擇區**（編輯器裡的 F1 會先被 Orca 攔下）。要讓一般終端機裡的 agent 用 `orca-java`，執行 **Java：複製給 agent 的說明**，貼進專案的 `CLAUDE.md` 或 `AGENTS.md`。
+6. 其他指令在編輯器的右鍵選單，包括裡面的 **命令選擇區**（編輯器裡的 F1 會先被 Orca 攔下）。要讓一般終端機裡的 agent 用 `orca-java`，從 Orca 命令面板執行 **Java: Copy Agent Instructions**，貼進專案的 `CLAUDE.md` 或 `AGENTS.md`。
 
 插件設定在 Orca 設定裡的插件底下：JDK、Lombok、formatter、存檔動作、null 分析、Code Lens、下載用的 proxy、離線時用自己的 JDT LS、語言伺服器記憶體，以及 **Display language**（英文或繁體中文，預設跟 Orca）。
 
