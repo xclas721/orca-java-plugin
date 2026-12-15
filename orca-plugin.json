@@ -1,9 +1,8 @@
 {
   "manifestVersion": 2,
   "id": "brewhale",
-  "publisher": "xclas721",
   "name": "Brewhale — Java for Orca",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Java for Orca's coding agents and the people who check their work. Agents ask Eclipse JDT LS through MCP tools and a command (definitions, callers, references, compile errors), and a project's server starts only when asked. Switch a .java tab to the Java view when you want the full editor: completion, refactoring, run, debug, tests and coverage, with Maven, Gradle and Lombok.",
   "author": {
     "name": "xclas721",
