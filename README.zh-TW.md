@@ -137,6 +137,10 @@ Lombok 改的是編譯器的 AST，JDT LS 的大綱看不到，所以由 `src/wo
 狀態列的 **🛡 未信任** 和語言伺服器選單的 **Java：信任／不信任這個工作區…** 可以改；
 沒開 Java 編輯器時，用 Orca 命令面板的 **Java: Trust Current Workspace**／**Java: Stop Trusting Current Workspace**（對目前選取的工作區）。
 改了之後那個工作區的語言伺服器會重啟。agent 查到不信任的專案時，回答最後會附一行說明它是輕量模式、要怎麼信任；Orca 狀態列的「Java」也會變成警告色。
+輕量模式給 agent 的只有 definition、hover、outline 和 api-changes；references、callers、implementations、subtypes、supertypes、symbols 和 problems
+需要匯入建置，會直接回答原因（problems 請 agent 改跑專案的建置），不會回 LSP 錯誤或一個假的「沒有問題」。
+語法伺服器只認得問過的檔案，所以啟動時 worker 先把專案的 `.java` 檔都告訴它（最多 2 萬個），跨檔案的 definition 才找得到；它的工作區每次啟動前清掉重建，
+避免上次被強制結束（Orca 關閉、插件重新載入）留下的狀態讓跨檔案的查詢失效。
 
 ## Java 設定
 

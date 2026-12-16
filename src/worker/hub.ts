@@ -1,13 +1,17 @@
 import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { APPLY_EDITS, PROBLEMS, FILES_CHANGED, REVEAL, SAVE_ACTIONS, STATUS, type JsonRpcId, type LspMessage, type Range, type StatusParams } from '../protocol'
 import { applyContentChanges, applyTextEdits, fileOps, type TextEdit } from './edits'
 import { JdtlsProcess } from './jdtls'
 import { addLombokMembers } from './lombokOutline'
-import { describeRuntime, javaSettings, launchKey, serverArgs, settingAt, type Runtime } from './runtime'
+import { dataDir, describeRuntime, javaSettings, launchKey, serverArgs, settingAt, type Runtime } from './runtime'
 import { messages, t } from '../i18n'
+import { NEEDS_IMPORT } from './agentQuery'
+
+/** For agents: what a lightweight (syntax-only) server answers and what it cannot. */
+const LIGHTWEIGHT_ANSWERS = 'it answers definition, hover and outline only, with no compile errors, references, callers, implementations, type hierarchy or symbol search.'
 
 const M = messages({
   lightweightLabel: { en: 'Java (lightweight)', zh: 'Java（輕量）' },
@@ -57,6 +61,8 @@ type Panel = {
 const POLL_HOLD_MS = 25_000
 const CLOSE_GRACE_MS = 20_000
 const WATCH_DEBOUNCE_MS = 300
+/** Lightweight mode tells the syntax server about at most this many source files. */
+const PRIME_MAX_FILES = 20_000
 
 /** Files JDT LS has to hear about when they change on disk (git checkout, other editors, agents). */
 const WATCHED_NAMES = new Set(['pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts', 'gradle.properties', '.classpath', '.project', '.factorypath'])
@@ -127,8 +133,17 @@ export class Hub {
   limits(): string | null {
     if (!this.runtime?.lightweight) return this.jdkNote
     return this.runtime.untrusted
-      ? 'Note: the person has not trusted this project in Orca, so its language server runs in lightweight mode (no build import): no type errors, and references, callers and types are only found within the sources. They can trust it with "Java: Trust Current Workspace" in Orca\'s command palette.'
-      : 'Note: the language server runs in lightweight mode (the launchMode setting): no build import, so no type errors, and answers come from the sources alone.'
+      ? `Note: the person has not trusted this project in Orca, so its language server runs in lightweight mode (no build import): ${LIGHTWEIGHT_ANSWERS} They can trust it with "Java: Trust Current Workspace" in Orca's command palette.`
+      : `Note: the language server runs in lightweight mode (the launchMode setting): no build import, so ${LIGHTWEIGHT_ANSWERS}`
+  }
+
+  /** For agents: lightweight mode has no index, so these questions get a reason instead of an error. */
+  refuses(command: string): string | null {
+    if (!this.runtime?.lightweight || !NEEDS_IMPORT.includes(command)) return null
+    const instead = command === 'problems' ? "run the project's own build (Maven or Gradle) to see whether it compiles" : 'search the sources'
+    return this.runtime.untrusted
+      ? `"${command}" needs the project's build imported, but the person has not trusted this project in Orca, so its language server runs in lightweight mode: ${LIGHTWEIGHT_ANSWERS} Until they trust it ("Java: Trust Current Workspace" in Orca's command palette), ${instead} instead.`
+      : `"${command}" needs the project's build imported, but the language server runs in lightweight mode (the launchMode setting): ${LIGHTWEIGHT_ANSWERS} ${instead[0].toUpperCase() + instead.slice(1)} instead.`
   }
   /** For agents: the project needs a newer JDK than the machine has (set by the worker once the server is ready). */
   jdkNote: string | null = null
@@ -593,6 +608,13 @@ export class Hub {
     this.runtime = runtime
     this.settings = javaSettings(runtime)
     const args = serverArgs(runtime, this.root)
+    if (runtime.lightweight) {
+      // The syntax server rebuilds its workspace in a second, but one left by a server that was killed
+      // (Orca quit, the plugin reloaded) has lost its source folders: names in other files no longer resolve.
+      const dir = dataDir(runtime, this.root)
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((error) => this.log(`[hub] could not clear ${dir}: ${error}`))
+      if (this.closed) return
+    }
     this.log(`[hub] starting JDT LS for ${this.root}: ${describeRuntime(runtime, this.root).slice(1, 4).join(' | ')}`)
     this.setStatus({ text: t(M.starting), state: 'starting' })
     const proc = new JdtlsProcess(runtime.java, args, this.root, this.log)
@@ -675,8 +697,42 @@ export class Hub {
       this.proc.send({ jsonrpc: '2.0', method: 'workspace/didChangeConfiguration', params: { settings: this.settings } })
       this.watchFiles()
       for (const message of this.preInit.splice(0)) this.proc.send(message)
+      if (this.runtime?.lightweight) this.primed = this.primeSources()
     }
     for (const reply of this.initWaiters.splice(0)) reply(error ? { error } : { result })
+  }
+
+  /** Lightweight mode: done once the syntax server has been told about the project's sources. */
+  private primed: Promise<void> = Promise.resolve()
+
+  /**
+   * The syntax server links the source folders but knows only the files it has been asked about, so a
+   * name declared in another file does not resolve. Opening one file creates its project; reporting
+   * every source file as created then makes the rest known.
+   */
+  private async primeSources(): Promise<void> {
+    const files: string[] = []
+    const walk = async (dir: string) => {
+      if (files.length >= PRIME_MAX_FILES) return
+      const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
+      for (const entry of entries) {
+        if (entry.isDirectory()) {
+          if (!IGNORED_DIRS.has(entry.name) && !entry.name.startsWith('.')) await walk(path.join(dir, entry.name))
+        } else if (entry.name.endsWith('.java') && files.length < PRIME_MAX_FILES) files.push(path.join(dir, entry.name))
+      }
+    }
+    await walk(this.root)
+    if (!files.length || this.dead) return
+    try {
+      await this.request('textDocument/documentSymbol', { textDocument: { uri: pathToFileURL(files[0]).href } }, 60_000)
+    } catch {
+      return
+    }
+    if (this.dead) return
+    this.trace(`-> didChangeWatchedFiles ${files.length} sources (lightweight)`)
+    this.proc?.send({ jsonrpc: '2.0', method: 'workspace/didChangeWatchedFiles', params: { changes: files.map((f) => ({ uri: pathToFileURL(f).href, type: 1 })) } })
+    // JDT LS adds them in a job of its own, with nothing to wait on: give it a moment.
+    await new Promise((resolve) => setTimeout(resolve, Math.min(8000, 800 + files.length / 2)))
   }
 
   /** Forwards on-disk changes of sources and build files as workspace/didChangeWatchedFiles. */
@@ -727,6 +783,7 @@ export class Hub {
    */
   async settle(build: boolean): Promise<void> {
     const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+    await this.primed
     // fs.watch reports a write a moment after it.
     await sleep(build ? 150 : 80)
     if (this.fileTimer) {

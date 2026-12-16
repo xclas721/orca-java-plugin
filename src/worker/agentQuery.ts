@@ -23,7 +23,12 @@ export type QueryHub = {
   settle?: (build: boolean) => Promise<void>
   /** What limits this server's answers (lightweight mode), for the end of an answer. */
   limits?: () => string | null
+  /** Why this server cannot answer `command` at all (lightweight mode has no index), or null. */
+  refuses?: (command: string) => string | null
 }
+
+/** What a lightweight (syntax-only) server cannot answer: these need the build imported. */
+export const NEEDS_IMPORT = ['references', 'callers', 'implementations', 'subtypes', 'supertypes', 'symbols', 'problems']
 
 type Maybe<T> = T | Promise<T>
 
@@ -166,12 +171,16 @@ async function answerWith(host: QueryHost, callerCwd: string, args: string[], us
   const hubOf = async (fileOrDir: string) => {
     const hub = await host.hubFor(fileOrDir)
     if (!hub) throw new QueryError(`No Java project found for ${fileOrDir}: it is not inside a workspace open in Orca.`)
+    const refused = hub.refuses?.(command)
+    if (refused) throw new QueryError(refused)
     used.add(hub)
     return hub
   }
-  /** From a folder: its project, or all the projects below it. */
+  /** From a folder: its project, or all the projects below it (those that can answer the command). */
   const hubsOf = async (dir: string): Promise<QueryHub[]> => {
-    const list = (await host.hubsFor?.(dir)) ?? []
+    const all = (await host.hubsFor?.(dir)) ?? []
+    const list = all.filter((hub) => !hub.refuses?.(command))
+    if (all.length && !list.length) throw new QueryError(all[0].refuses!(command)!)
     list.forEach((hub) => used.add(hub))
     return list.length ? list : [await hubOf(dir)]
   }

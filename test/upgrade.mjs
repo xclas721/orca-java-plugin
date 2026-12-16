@@ -451,6 +451,12 @@ try {
       }
       const light = await ask('outline', 'src/main/java/demo/Greeter.java')
       check(/class Greeter/.test(light) && /Java: Trust Current Workspace/.test(light), 'agents only: a project nobody opened answers from a server started for the question, lightweight until trusted, and says how to trust it', brief(light, 3))
+      const lightDef = await ask('definition', 'src/main/java/demo/App.java:7:Person')
+      check(/model\/Person\.java:7:/.test(lightDef), 'agents only: lightweight, definition finds a class in a file nobody asked about yet (the sources were announced)', brief(lightDef, 2))
+      const lightProblems = await ask('problems', '--errors')
+      check(/"problems" needs the project's build imported/.test(lightProblems) && /Maven or Gradle/.test(lightProblems) && !/No Java problems/.test(lightProblems), 'agents only: lightweight, problems says it cannot check compile errors instead of reporting none', brief(lightProblems, 2))
+      const lightRefs = await ask('references', 'src/main/java/demo/Greeter.java:7:greet')
+      check(/"references" needs the project's build imported/.test(lightRefs) && /Trust Current Workspace/.test(lightRefs) && !/Internal error/.test(lightRefs), 'agents only: lightweight, references says it needs the project trusted instead of an LSP error', brief(lightRefs, 2))
       await sleep(600)
       check(statusBar?.tone === 'warning' && /Trust Current Workspace/.test(statusBar?.tooltip ?? ''), 'agents only: the status bar warns that a project is not trusted', JSON.stringify(statusBar))
       focusedId = 'ws-agent'

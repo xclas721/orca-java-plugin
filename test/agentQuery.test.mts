@@ -79,6 +79,16 @@ try {
   eq((await answer(host, cwd, ['problems', '--errors', 'src'])).split('\n')[0], 'Java problems in src (1 error, 0 warnings):', 'problems --errors: errors only')
   eq((await answer(host, cwd, [])).startsWith('orca-java: ask'), true, 'no command: the usage')
   await fails(() => answer(host, os.tmpdir(), ['outline', 'X.java']), /No Java project found .*not inside a workspace open in Orca/, 'a file outside every workspace: says so')
+  // A lightweight server (project not trusted): no index, so it says why instead of an LSP error.
+  {
+    const light: QueryHub = { ...hub, refuses: (c) => (['references', 'callers', 'symbols'].includes(c) ? `"${c}" needs the project's build imported` : null), limits: () => 'Note: lightweight' }
+    const lightHost: QueryHost = { ...host, hubFor: (p) => (p.startsWith(root) ? light : null), hubsFor: () => [light] }
+    const before = asked.length
+    await fails(() => answer(lightHost, cwd, ['references', 'src/demo/Greeter.java:4:greet']), /"references" needs the project's build imported/, 'lightweight: references refused with the reason')
+    await fails(() => answer(lightHost, cwd, ['symbols', 'Greeter']), /"symbols" needs the project's build imported/, 'lightweight: symbols refused with the reason')
+    eq(asked.length, before, 'lightweight: the refused questions never reach the server')
+    eq((await answer(lightHost, cwd, ['outline', 'src/demo/Greeter.java'])).endsWith('Note: lightweight'), true, 'lightweight: outline still answered, with the note')
+  }
   // A host that starts the project's server for the question (no tab open), and one still starting.
   {
     let started = 0

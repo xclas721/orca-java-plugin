@@ -1090,10 +1090,10 @@ function buildRuntimes(configured, detected, preferred) {
 }
 
 // src/worker/hub.ts
-import { existsSync as existsSync9, statSync as statSync2, watch } from "node:fs";
-import { mkdir as mkdir3, readFile as readFile2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
-import path10 from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { existsSync as existsSync10, statSync as statSync2, watch } from "node:fs";
+import { mkdir as mkdir3, readdir as readdir3, readFile as readFile2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
+import path11 from "node:path";
+import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL2 } from "node:url";
 
 // src/worker/edits.ts
 function fileOps(edit) {
@@ -2333,7 +2333,482 @@ function settingAt(settings, section) {
   return value ?? null;
 }
 
+// src/worker/agentQuery.ts
+import { randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
+import { existsSync as existsSync9, mkdirSync as mkdirSync2, realpathSync as realpathSync2, writeFileSync } from "node:fs";
+import http2 from "node:http";
+import path10 from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+// src/worker/agentMcp.ts
+var MCP_SCRIPT = `#!/usr/bin/env node
+// orca-java MCP server (stdio), written by the Orca Java plugin: the Java language server's answers
+// as tools. Each call goes to the plugin's endpoint on 127.0.0.1 (port and token in endpoint.json).
+import { readFileSync } from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import readline from 'node:readline'
+import { fileURLToPath } from 'node:url'
+
+const dir = path.dirname(fileURLToPath(import.meta.url))
+const location = {
+  type: 'string',
+  description: 'A place in a Java file: path.java:line, then :column or :name, e.g. src/main/java/demo/Greeter.java:12:greet. Lines and columns are 1-based; the path is absolute or relative to the workspace.',
+}
+const at = { type: 'object', properties: { location }, required: ['location'] }
+const TOOLS = [
+  { name: 'java_definition', description: 'Where a Java name (class, method, field, variable) is declared.', inputSchema: at, args: (a) => ['definition', a.location] },
+  { name: 'java_references', description: 'Every place that uses a Java name, across the project. Use before renaming, changing or deleting it.', inputSchema: at, args: (a) => ['references', a.location] },
+  { name: 'java_callers', description: 'The methods that call a method, with where.', inputSchema: at, args: (a) => ['callers', a.location] },
+  { name: 'java_implementations', description: 'The implementations of an interface, abstract class or method.', inputSchema: at, args: (a) => ['implementations', a.location] },
+  { name: 'java_subtypes', description: 'The classes that directly extend or implement a type.', inputSchema: at, args: (a) => ['subtypes', a.location] },
+  { name: 'java_supertypes', description: 'What a type directly extends and implements.', inputSchema: at, args: (a) => ['supertypes', a.location] },
+  { name: 'java_hover', description: 'The type, signature and Javadoc of a Java name.', inputSchema: at, args: (a) => ['hover', a.location] },
+  {
+    name: 'java_outline',
+    description: 'The types and members of a Java file, with line numbers (Lombok-generated members included).',
+    inputSchema: { type: 'object', properties: { file: { type: 'string', description: 'The .java file, absolute or relative to the workspace.' } }, required: ['file'] },
+    args: (a) => ['outline', a.file],
+  },
+  {
+    name: 'java_symbols',
+    description: 'Find classes, methods and fields by name across the project and its libraries.',
+    inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'A name or part of one, e.g. Greeter or greet.' } }, required: ['query'] },
+    args: (a) => ['symbols', a.query],
+  },
+  {
+    name: 'java_problems',
+    description: 'The compile errors (and warnings) right now, after your edits: waits for the rebuild of files just changed on disk.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Only this file or folder (absolute or relative to the workspace). Default: the whole workspace.' },
+        errorsOnly: { type: 'boolean', description: 'Leave warnings out.' },
+      },
+    },
+    args: (a) => ['problems', ...(a.errorsOnly ? ['--errors'] : []), ...(a.path ? [a.path] : [])],
+  },
+  { name: 'java_api_changes', description: 'Public and protected API added or removed since the last git commit, per type.', inputSchema: { type: 'object', properties: {} }, args: () => ['api-changes'] },
+]
+
+function ask(args) {
+  return new Promise((resolve) => {
+    let endpoint
+    try {
+      endpoint = JSON.parse(readFileSync(path.join(dir, 'endpoint.json'), 'utf8'))
+    } catch {
+      return resolve({ ok: false, text: 'The Orca Java plugin is not running: open Orca and check that Brewhale is enabled.' })
+    }
+    const body = JSON.stringify({ token: endpoint.token, cwd: process.cwd(), args })
+    const request = http.request(
+      { host: '127.0.0.1', port: endpoint.port, method: 'POST', path: '/query', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } },
+      (response) => {
+        let out = ''
+        response.setEncoding('utf8')
+        response.on('data', (chunk) => (out += chunk))
+        response.on('end', () => resolve({ ok: response.statusCode === 200, text: out.replace(/^orca-java: /, '') }))
+      },
+    )
+    request.setTimeout(150000, () => request.destroy(new Error('timed out')))
+    request.on('error', (error) => resolve({ ok: false, text: 'Cannot reach the Orca Java plugin (' + error.message + '). Is Orca open?' }))
+    request.end(body)
+  })
+}
+
+const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
+const VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18']
+
+async function handle(message) {
+  const { id, method, params } = message
+  if (id === undefined || id === null) return // a notification
+  const reply = (result) => send({ jsonrpc: '2.0', id, result })
+  if (method === 'initialize') {
+    const asked = params && params.protocolVersion
+    return reply({
+      protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[VERSIONS.length - 1],
+      capabilities: { tools: {} },
+      serverInfo: { name: 'orca-java', version: '1' },
+      instructions: 'Answers from the Java language server in Orca. The first question about a project starts its server, which can take a minute; unsaved changes in Java editor tabs are included. Prefer these tools over grep for Java declarations, uses, callers, types and compile errors. Before changing, renaming or deleting a method, field or type, list its uses with java_references (or java_callers). After editing Java files, check java_problems with errorsOnly before building or running tests.',
+    })
+  }
+  if (method === 'ping') return reply({})
+  if (method === 'tools/list') return reply({ tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) })
+  if (method === 'tools/call') {
+    const tool = TOOLS.find((t) => t.name === (params && params.name))
+    if (!tool) return send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown tool ' + (params && params.name) } })
+    const args = tool.args((params && params.arguments) || {})
+    if (args.some((a) => typeof a !== 'string' || !a)) return reply({ content: [{ type: 'text', text: 'Missing or empty argument.' }], isError: true })
+    const { ok, text } = await ask(args)
+    return reply({ content: [{ type: 'text', text }], isError: !ok })
+  }
+  send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found: ' + method } })
+}
+
+const lines = readline.createInterface({ input: process.stdin })
+lines.on('line', (line) => {
+  if (!line.trim()) return
+  let message
+  try {
+    message = JSON.parse(line)
+  } catch {
+    return send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
+  }
+  handle(message).catch((error) => send({ jsonrpc: '2.0', id: message.id ?? null, error: { code: -32603, message: String(error && error.message || error) } }))
+})
+lines.on('close', () => process.exit(0))
+`;
+
+// src/worker/agentQuery.ts
+var NEEDS_IMPORT = ["references", "callers", "implementations", "subtypes", "supertypes", "symbols", "problems"];
+var USAGE = `orca-java: ask the Java language server running in Orca.
+
+  orca-java definition <file>:<line>[:<column>|:<name>]     where a name is declared
+  orca-java references <file>:<line>[:<column>|:<name>]     every use of it
+  orca-java callers <file>:<line>[:<column>|:<name>]        the methods that call it
+  orca-java implementations <file>:<line>[:<column>|:<name>]
+  orca-java subtypes <file>:<line>[:<column>|:<name>]       the classes that extend or implement a type
+  orca-java supertypes <file>:<line>[:<column>|:<name>]     what a type extends and implements
+  orca-java hover <file>:<line>[:<column>|:<name>]          its type, signature and Javadoc
+  orca-java outline <file>                                  the types and members of a file
+  orca-java symbols <query>                                 find types and members by name
+  orca-java problems [--errors] [<file or folder>]          compile errors (and warnings) now
+  orca-java api-changes                                     public API changes since the last commit
+
+Lines and columns are 1-based. <name> picks the column of that name on the line, e.g.
+src/main/java/demo/Greeter.java:12:greet. Paths are relative to the current folder.
+The first question about a project starts its language server in Orca (that can take a minute);
+it stops after 10 minutes without questions. Unsaved changes in Orca's Java editor tabs are included.`;
+var SYMBOL_KINDS = ["", "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum", "interface", "function", "variable", "constant", "string", "number", "boolean", "array", "object", "key", "null", "enum constant", "struct", "event", "operator", "type parameter"];
+var SEVERITY = { 1: "error", 2: "warning", 3: "info", 4: "hint" };
+var KEYWORDS = /* @__PURE__ */ new Set(["public", "protected", "private", "static", "final", "abstract", "synchronized", "native", "default", "void", "return", "new", "class", "interface", "enum", "record", "extends", "implements", "throws", "this", "super", "if", "for", "while", "var", "int", "long", "boolean", "double", "float", "char", "byte", "short"]);
+var QueryError = class extends Error {
+};
+function parseLocation(arg, cwd) {
+  const m = /^(.+?\.java):(\d+)(?::(.+))?$/i.exec(arg.trim());
+  if (!m) throw new QueryError(`Expected <file>.java:<line>[:<column>|:<name>], got "${arg}"`);
+  const rest = m[3] ?? null;
+  const column = rest && /^\d+$/.test(rest) ? Number(rest) : null;
+  const file = process.platform === "win32" ? m[1].replace(/^\/([a-zA-Z])\//, "$1:/") : m[1];
+  return { file: path10.resolve(cwd, file), line: Number(m[2]), column, name: rest && column === null ? rest : null };
+}
+function pickCharacter(text, column, name) {
+  if (column !== null) return Math.max(0, column - 1);
+  if (name) {
+    if (!/^[A-Za-z_$][\w$]*$/.test(name)) throw new QueryError(`"${name}" is not a Java name; use :<column> instead`);
+    const at = new RegExp(`(?<![\\w$])${name.replace(/[$.]/g, "\\$&")}(?![\\w$])`).exec(text);
+    if (!at) throw new QueryError(`"${name}" is not on that line: ${text.trim()}`);
+    return at.index;
+  }
+  const ids = [...text.matchAll(/[A-Za-z_$][\w$]*/g)].filter((m) => !KEYWORDS.has(m[0]));
+  const paren = text.indexOf("(");
+  const beforeParen = ids.filter((m) => paren >= 0 && m.index < paren).pop();
+  if (beforeParen) return beforeParen.index;
+  const stop = text.search(/[=;{]/);
+  const beforeStop = ids.filter((m) => stop < 0 || m.index < stop).pop();
+  if (beforeStop) return beforeStop.index;
+  throw new QueryError(`Nothing to ask about on that line; add :<name> or :<column>`);
+}
+function libraryName(uri) {
+  const m = /^jdt:\/\/contents\/[^/]+\/([^/]+)\/([^?]+?)\.class/.exec(decodeURIComponent(uri));
+  return m ? `${m[1]}.${m[2]} (library)` : null;
+}
+var Printer = class {
+  constructor(hub, cwd) {
+    this.hub = hub;
+    this.cwd = cwd;
+  }
+  hub;
+  cwd;
+  texts = /* @__PURE__ */ new Map();
+  path(file) {
+    const relative = path10.relative(this.cwd, file);
+    return relative && !relative.startsWith("..") && !path10.isAbsolute(relative) ? relative.split(path10.sep).join("/") : file;
+  }
+  async lineOf(file, line) {
+    if (!this.texts.has(file)) this.texts.set(file, (await this.hub.currentText(file))?.split(/\r?\n/) ?? null);
+    return this.texts.get(file)?.[line];
+  }
+  /** `path:line:column  code`, or the library class. */
+  async location(uri, range) {
+    if (!uri.startsWith("file:")) return libraryName(uri) ?? uri;
+    const file = fileURLToPath(uri);
+    const start = range?.start ?? { line: 0, character: 0 };
+    const code = (await this.lineOf(file, start.line))?.trim();
+    return `${this.path(file)}:${start.line + 1}:${start.character + 1}${code ? `  ${code}` : ""}`;
+  }
+};
+var asList = (result) => Array.isArray(result) ? result : result ? [result] : [];
+var locationOf = (l) => ({ uri: l.targetUri ?? l.uri, range: l.targetSelectionRange ?? l.range });
+async function answer(host, cwd, args) {
+  const used = /* @__PURE__ */ new Set();
+  const text = await answerWith(host, cwd, args, used);
+  const notices = [...new Set([...used].map((hub) => hub.limits?.()).filter((n) => !!n))];
+  return notices.length ? `${text}
+
+${notices.join("\n")}` : text;
+}
+function real(p) {
+  try {
+    return realpathSync2.native(p);
+  } catch {
+    return p;
+  }
+}
+async function answerWith(host, callerCwd, args, used) {
+  const [command, ...rest] = args;
+  if (!command || command === "help" || command === "--help" || command === "-h") return USAGE;
+  const cwd = real(callerCwd);
+  const roots = await host.roots?.() ?? [];
+  const resolve = (relative) => {
+    const here = path10.resolve(cwd, relative);
+    if (existsSync9(here) || path10.isAbsolute(relative)) return real(here);
+    return real(roots.map((root) => path10.resolve(root, relative)).find((p) => existsSync9(p)) ?? here);
+  };
+  const hubOf = async (fileOrDir) => {
+    const hub = await host.hubFor(fileOrDir);
+    if (!hub) throw new QueryError(`No Java project found for ${fileOrDir}: it is not inside a workspace open in Orca.`);
+    const refused = hub.refuses?.(command);
+    if (refused) throw new QueryError(refused);
+    used.add(hub);
+    return hub;
+  };
+  const hubsOf = async (dir) => {
+    const all = await host.hubsFor?.(dir) ?? [];
+    const list = all.filter((hub) => !hub.refuses?.(command));
+    if (all.length && !list.length) throw new QueryError(all[0].refuses(command));
+    list.forEach((hub) => used.add(hub));
+    return list.length ? list : [await hubOf(dir)];
+  };
+  const settled = async (hub, build = false) => {
+    await hub.settle?.(build);
+    return hub;
+  };
+  if (["definition", "references", "callers", "implementations", "hover", "subtypes", "supertypes"].includes(command)) {
+    if (!rest[0]) throw new QueryError(`Usage: orca-java ${command} <file>:<line>[:<column>|:<name>]`);
+    const parsed = parseLocation(rest[0], cwd);
+    const where = { ...parsed, file: resolve(path10.relative(cwd, parsed.file)) };
+    const hub = await settled(await hubOf(where.file));
+    const out = new Printer(hub, cwd);
+    const text = await out.lineOf(where.file, where.line - 1);
+    if (text === void 0) throw new QueryError(`${out.path(where.file)} has no line ${where.line}`);
+    const position = { line: where.line - 1, character: pickCharacter(text, where.column, where.name) };
+    const textDocument = { uri: pathToFileURL(where.file).href };
+    const target = `${out.path(where.file)}:${position.line + 1}:${position.character + 1}`;
+    if (command === "hover") {
+      const result = await hub.query("textDocument/hover", { textDocument, position });
+      const contents = asList(result?.contents).map((c) => typeof c === "string" ? c : c.value ?? "").join("\n\n").trim();
+      return contents || `Nothing known about ${target}`;
+    }
+    if (command === "subtypes" || command === "supertypes") {
+      const items = asList(await hub.query("textDocument/prepareTypeHierarchy", { textDocument, position }));
+      if (!items.length) return `No type at ${target}`;
+      const lines3 = [];
+      for (const item of items) {
+        const found2 = asList(await hub.query(`typeHierarchy/${command}`, { item }, 6e4));
+        lines3.push(`${found2.length ? found2.length : "No"} ${command === "subtypes" ? "direct subtype(s)" : "direct supertype(s)"} of ${item.name}${item.detail ? ` (${item.detail})` : ""}:`);
+        for (const t2 of found2) lines3.push(`${SYMBOL_KINDS[t2.kind] ?? "type"} ${t2.detail ? `${t2.detail}.` : ""}${t2.name}  ${await out.location(t2.uri, t2.selectionRange)}`);
+      }
+      return lines3.join("\n");
+    }
+    if (command === "callers") {
+      const items = asList(await hub.query("textDocument/prepareCallHierarchy", { textDocument, position }));
+      if (!items.length) return `No method at ${target}`;
+      const lines3 = [];
+      for (const item of items) {
+        const calls = asList(await hub.query("callHierarchy/incomingCalls", { item }, 6e4));
+        lines3.push(`${calls.length ? calls.length : "No"} caller(s) of ${item.name}${item.detail ? ` (${item.detail})` : ""}:`);
+        for (const call of calls) {
+          for (const range of call.fromRanges?.length ? call.fromRanges : [call.from.selectionRange]) lines3.push(`${await out.location(call.from.uri, range)}    in ${call.from.name}${call.from.detail ? ` (${call.from.detail})` : ""}`);
+        }
+      }
+      return lines3.join("\n");
+    }
+    const method = command === "definition" ? "textDocument/definition" : command === "references" ? "textDocument/references" : "textDocument/implementation";
+    const params = command === "references" ? { textDocument, position, context: { includeDeclaration: false } } : { textDocument, position };
+    const found = asList(await hub.query(method, params, 6e4)).map(locationOf);
+    const word = /^[\w$]+/.exec(text.slice(position.character))?.[0] ?? target;
+    if (!found.length) return `No ${command} found for ${word} at ${target}`;
+    const lines2 = [`${found.length} ${command === "definition" ? "definition(s)" : command === "references" ? "reference(s)" : "implementation(s)"} of ${word}:`];
+    for (const l of found.slice(0, 300)) lines2.push(await out.location(l.uri, l.range));
+    if (found.length > 300) lines2.push(`\u2026 and ${found.length - 300} more`);
+    return lines2.join("\n");
+  }
+  if (command === "outline") {
+    if (!rest[0]) throw new QueryError("Usage: orca-java outline <file>");
+    const file = resolve(rest[0]);
+    const hub = await settled(await hubOf(file));
+    const out = new Printer(hub, cwd);
+    const symbols = asList(await hub.query("textDocument/documentSymbol", { textDocument: { uri: pathToFileURL(file).href } }));
+    const lines2 = [`Outline of ${out.path(file)}:`];
+    const walk2 = (list, depth) => {
+      for (const s of list) {
+        const line = (s.selectionRange ?? s.location?.range)?.start?.line ?? 0;
+        lines2.push(`${"  ".repeat(depth)}${line + 1}: ${SYMBOL_KINDS[s.kind] ?? "symbol"} ${s.name}${s.detail ? ` ${s.detail}` : ""}`);
+        if (Array.isArray(s.children)) walk2(s.children, depth + 1);
+      }
+    };
+    walk2(symbols, 0);
+    return lines2.length > 1 ? lines2.join("\n") : `${out.path(file)} has no types`;
+  }
+  if (command === "symbols") {
+    const query = rest.join(" ").trim();
+    if (!query) throw new QueryError("Usage: orca-java symbols <query>");
+    const hubs2 = await hubsOf(cwd);
+    const out = new Printer(hubs2[0], cwd);
+    const found = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const hub of hubs2) {
+      await settled(hub);
+      for (const s of asList(await hub.query("workspace/symbol", { query }, 6e4))) {
+        const key2 = `${s.location?.uri}#${s.location?.range?.start?.line}#${s.name}`;
+        if (!seen.has(key2)) found.push(s);
+        seen.add(key2);
+      }
+    }
+    found.sort((a, b) => Number(!String(a.location?.uri).startsWith("file:")) - Number(!String(b.location?.uri).startsWith("file:")));
+    if (!found.length) return `No symbols match "${query}"`;
+    const lines2 = [`Symbols matching "${query}":`];
+    for (const s of found.slice(0, 50)) lines2.push(`${SYMBOL_KINDS[s.kind] ?? "symbol"} ${s.containerName ? `${s.containerName}.` : ""}${s.name}  ${await out.location(s.location.uri, s.location.range)}`);
+    if (found.length > 50) lines2.push(`\u2026 and ${found.length - 50} more; narrow the query`);
+    return lines2.join("\n");
+  }
+  if (command === "problems") {
+    const errorsOnly = rest.includes("--errors");
+    const target = rest.find((a) => a !== "--errors");
+    const scope = target ? resolve(target) : cwd;
+    const hubs2 = await hubsOf(scope);
+    const out = new Printer(hubs2[0], cwd);
+    let truncated = false;
+    const files = [];
+    for (const hub of hubs2) {
+      await settled(hub, true);
+      const some = hub.problems();
+      files.push(...some.files);
+      truncated ||= some.truncated;
+    }
+    const within = (file) => {
+      const relative = path10.relative(scope, file);
+      return relative === "" || !relative.startsWith("..") && !path10.isAbsolute(relative);
+    };
+    const list = [];
+    for (const f of files) {
+      let file;
+      try {
+        file = fileURLToPath(f.uri);
+      } catch {
+        continue;
+      }
+      if (!within(file) || !existsSync9(file)) continue;
+      const problems = [];
+      for (const d of f.diagnostics) {
+        problems.push({
+          line: d.range.start.line + 1,
+          column: d.range.start.character + 1,
+          severity: SEVERITY[d.severity ?? 1] ?? "info",
+          message: String(d.message),
+          code: d.code === void 0 || d.code === null ? void 0 : String(d.code),
+          text: await out.lineOf(file, d.range.start.line)
+        });
+      }
+      list.push({ path: out.path(file), problems });
+    }
+    const text = problemsText(list, { scope: target ? out.path(scope) : "this folder", includeWarnings: !errorsOnly });
+    return truncated ? `${text}
+(the language server listed only the first problems)` : text;
+  }
+  if (command === "api-changes") return (await Promise.all((await hubsOf(cwd)).map((hub) => host.apiChanges(hub)))).join("\n\n");
+  throw new QueryError(`Unknown command "${command}".
+
+${USAGE}`);
+}
+var CLI_SCRIPT = `#!/usr/bin/env node
+// orca-java: ask the Java language server running in Orca (written by the Orca Java plugin).
+import { readFileSync } from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const dir = path.dirname(fileURLToPath(import.meta.url))
+let endpoint
+try {
+  endpoint = JSON.parse(readFileSync(path.join(dir, 'endpoint.json'), 'utf8'))
+} catch {
+  console.error('orca-java: the Orca Java plugin is not running (open Orca and check that Brewhale is enabled).')
+  process.exit(2)
+}
+const body = JSON.stringify({ token: endpoint.token, cwd: process.cwd(), args: process.argv.slice(2) })
+const request = http.request(
+  { host: '127.0.0.1', port: endpoint.port, method: 'POST', path: '/query', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } },
+  (response) => {
+    let out = ''
+    response.setEncoding('utf8')
+    response.on('data', (chunk) => (out += chunk))
+    response.on('end', () => {
+      ;(response.statusCode === 200 ? process.stdout : process.stderr).write(out.endsWith('\\n') ? out : out + '\\n')
+      process.exit(response.statusCode === 200 ? 0 : 1)
+    })
+  },
+)
+request.setTimeout(150000, () => request.destroy(new Error('timed out')))
+request.on('error', (error) => {
+  console.error('orca-java: cannot reach the Orca Java plugin (' + error.message + '). Is Orca open?')
+  process.exit(2)
+})
+request.end(body)
+`;
+var agentDir = (state) => process.env.ORCA_JAVA_AGENT_DIR || path10.join(state, "agent");
+async function startAgentQueries(dir, host, log) {
+  const token = randomBytes2(24).toString("hex");
+  const expected = Buffer.from(token);
+  const server = http2.createServer((req, res) => {
+    const reply = (status, text) => {
+      res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
+      res.end(text);
+    };
+    const port2 = server.address()?.port;
+    if (req.method !== "POST" || req.url !== "/query" || req.headers.host !== `127.0.0.1:${port2}` || !String(req.headers["content-type"]).startsWith("application/json")) return reply(404, "not found");
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk) => {
+      body += chunk;
+      if (body.length > 65536) req.destroy();
+    });
+    req.on("end", async () => {
+      let input;
+      try {
+        input = JSON.parse(body);
+      } catch {
+        return reply(400, "bad request");
+      }
+      const given = Buffer.from(String(input.token ?? ""));
+      if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(403, "forbidden");
+      const args = Array.isArray(input.args) ? input.args.map(String) : [];
+      const cwd = typeof input.cwd === "string" && path10.isAbsolute(input.cwd) ? input.cwd : process.cwd();
+      try {
+        reply(200, await answer(host, cwd, args));
+      } catch (error) {
+        if (!(error instanceof QueryError)) log(`[agent] ${args.join(" ")}: ${error?.message ?? error}`);
+        reply(400, `orca-java: ${error?.message ?? error}`);
+      }
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const port = server.address().port;
+  mkdirSync2(dir, { recursive: true });
+  writeFileSync(path10.join(dir, "orca-java.mjs"), CLI_SCRIPT);
+  writeFileSync(path10.join(dir, "mcp.mjs"), MCP_SCRIPT);
+  writeFileSync(path10.join(dir, "orca-java.cmd"), '@node "%~dp0orca-java.mjs" %*\r\n');
+  writeFileSync(path10.join(dir, "orca-java"), '#!/bin/sh\nexec node "$(dirname "$0")/orca-java.mjs" "$@"\n', { mode: 493 });
+  writeFileSync(path10.join(dir, "endpoint.json"), JSON.stringify({ port, token, pid: process.pid }), { mode: 384 });
+  log(`[agent] queries on 127.0.0.1:${port} (${path10.join(dir, "orca-java.mjs")})`);
+  return () => server.close();
+}
+
 // src/worker/hub.ts
+var LIGHTWEIGHT_ANSWERS = "it answers definition, hover and outline only, with no compile errors, references, callers, implementations, type hierarchy or symbol search.";
 var M5 = messages({
   lightweightLabel: { en: "Java (lightweight)", zh: "Java\uFF08\u8F15\u91CF\uFF09" },
   ready: { en: "{0} ready", zh: "{0} \u5C31\u7DD2" },
@@ -2357,6 +2832,7 @@ var M5 = messages({
 var POLL_HOLD_MS = 25e3;
 var CLOSE_GRACE_MS = 2e4;
 var WATCH_DEBOUNCE_MS = 300;
+var PRIME_MAX_FILES = 2e4;
 var WATCHED_NAMES = /* @__PURE__ */ new Set(["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.properties", ".classpath", ".project", ".factorypath"]);
 var IGNORED_DIRS = /* @__PURE__ */ new Set(["target", "build", "out", "bin", "node_modules", ".git", ".gradle", ".idea", ".vscode", ".orca", ".settings"]);
 function watchedPath(relative) {
@@ -2390,7 +2866,7 @@ var Hub = class {
     this.root = root;
     this.prepare = prepare;
     this.log = log;
-    this.rootUri = pathToFileURL(root).href;
+    this.rootUri = pathToFileURL2(root).href;
   }
   root;
   prepare;
@@ -2430,7 +2906,13 @@ var Hub = class {
   /** For agents (in English): why answers from this server are limited. */
   limits() {
     if (!this.runtime?.lightweight) return this.jdkNote;
-    return this.runtime.untrusted ? `Note: the person has not trusted this project in Orca, so its language server runs in lightweight mode (no build import): no type errors, and references, callers and types are only found within the sources. They can trust it with "Java: Trust Current Workspace" in Orca's command palette.` : "Note: the language server runs in lightweight mode (the launchMode setting): no build import, so no type errors, and answers come from the sources alone.";
+    return this.runtime.untrusted ? `Note: the person has not trusted this project in Orca, so its language server runs in lightweight mode (no build import): ${LIGHTWEIGHT_ANSWERS} They can trust it with "Java: Trust Current Workspace" in Orca's command palette.` : `Note: the language server runs in lightweight mode (the launchMode setting): no build import, so ${LIGHTWEIGHT_ANSWERS}`;
+  }
+  /** For agents: lightweight mode has no index, so these questions get a reason instead of an error. */
+  refuses(command) {
+    if (!this.runtime?.lightweight || !NEEDS_IMPORT.includes(command)) return null;
+    const instead = command === "problems" ? "run the project's own build (Maven or Gradle) to see whether it compiles" : "search the sources";
+    return this.runtime.untrusted ? `"${command}" needs the project's build imported, but the person has not trusted this project in Orca, so its language server runs in lightweight mode: ${LIGHTWEIGHT_ANSWERS} Until they trust it ("Java: Trust Current Workspace" in Orca's command palette), ${instead} instead.` : `"${command}" needs the project's build imported, but the language server runs in lightweight mode (the launchMode setting): ${LIGHTWEIGHT_ANSWERS} ${instead[0].toUpperCase() + instead.slice(1)} instead.`;
   }
   /** For agents: the project needs a newer JDK than the machine has (set by the worker once the server is ready). */
   jdkNote = null;
@@ -2589,7 +3071,7 @@ var Hub = class {
   /** Every file's current problems (errors, warnings, infos), files with errors first. */
   /** The text of a file as the server has it: an open tab's, else what is on disk. */
   async currentText(file) {
-    return this.docs.get(uriKey(pathToFileURL(file).href))?.text ?? await readFile2(file, "utf8").catch(() => null);
+    return this.docs.get(uriKey(pathToFileURL2(file).href))?.text ?? await readFile2(file, "utf8").catch(() => null);
   }
   problems(limit = 2e3) {
     const files = [];
@@ -2646,7 +3128,7 @@ var Hub = class {
    * Null when no tab has the file or it did not answer in time.
    */
   saveActions(file, actions, timeoutMs) {
-    const key2 = uriKey(pathToFileURL(file).href);
+    const key2 = uriKey(pathToFileURL2(file).href);
     const owner = this.panels.get(this.holders.get(key2)?.[0] ?? "");
     if (!owner || owner.primary !== key2) return Promise.resolve(null);
     const id = ++this.saveSeq;
@@ -2834,6 +3316,11 @@ var Hub = class {
     this.runtime = runtime;
     this.settings = javaSettings(runtime);
     const args = serverArgs(runtime, this.root);
+    if (runtime.lightweight) {
+      const dir = dataDir(runtime, this.root);
+      await rm2(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((error) => this.log(`[hub] could not clear ${dir}: ${error}`));
+      if (this.closed) return;
+    }
     this.log(`[hub] starting JDT LS for ${this.root}: ${describeRuntime(runtime, this.root).slice(1, 4).join(" | ")}`);
     this.setStatus({ text: t(M5.starting), state: "starting" });
     const proc = new JdtlsProcess(runtime.java, args, this.root, this.log);
@@ -2876,7 +3363,7 @@ var Hub = class {
         clientInfo: { name: "Orca Java (JDT LS)" },
         rootUri: this.rootUri,
         rootPath: this.root,
-        workspaceFolders: [{ uri: this.rootUri, name: path10.basename(this.root) }],
+        workspaceFolders: [{ uri: this.rootUri, name: path11.basename(this.root) }],
         capabilities,
         initializationOptions: {
           bundles: runtime.bundles,
@@ -2915,8 +3402,39 @@ var Hub = class {
       this.proc.send({ jsonrpc: "2.0", method: "workspace/didChangeConfiguration", params: { settings: this.settings } });
       this.watchFiles();
       for (const message of this.preInit.splice(0)) this.proc.send(message);
+      if (this.runtime?.lightweight) this.primed = this.primeSources();
     }
     for (const reply of this.initWaiters.splice(0)) reply(error ? { error } : { result });
+  }
+  /** Lightweight mode: done once the syntax server has been told about the project's sources. */
+  primed = Promise.resolve();
+  /**
+   * The syntax server links the source folders but knows only the files it has been asked about, so a
+   * name declared in another file does not resolve. Opening one file creates its project; reporting
+   * every source file as created then makes the rest known.
+   */
+  async primeSources() {
+    const files = [];
+    const walk2 = async (dir) => {
+      if (files.length >= PRIME_MAX_FILES) return;
+      const entries = await readdir3(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (entry.isDirectory()) {
+          if (!IGNORED_DIRS.has(entry.name) && !entry.name.startsWith(".")) await walk2(path11.join(dir, entry.name));
+        } else if (entry.name.endsWith(".java") && files.length < PRIME_MAX_FILES) files.push(path11.join(dir, entry.name));
+      }
+    };
+    await walk2(this.root);
+    if (!files.length || this.dead) return;
+    try {
+      await this.request("textDocument/documentSymbol", { textDocument: { uri: pathToFileURL2(files[0]).href } }, 6e4);
+    } catch {
+      return;
+    }
+    if (this.dead) return;
+    this.trace(`-> didChangeWatchedFiles ${files.length} sources (lightweight)`);
+    this.proc?.send({ jsonrpc: "2.0", method: "workspace/didChangeWatchedFiles", params: { changes: files.map((f) => ({ uri: pathToFileURL2(f).href, type: 1 })) } });
+    await new Promise((resolve) => setTimeout(resolve, Math.min(8e3, 800 + files.length / 2)));
   }
   /** Forwards on-disk changes of sources and build files as workspace/didChangeWatchedFiles. */
   watchFiles() {
@@ -2928,9 +3446,9 @@ var Hub = class {
           return;
         }
         if (!filename || !watchedPath(filename)) return;
-        const file = path10.join(this.root, filename);
-        const type = !existsSync9(file) ? 3 : event === "rename" ? 1 : 2;
-        const uri = pathToFileURL(file).href;
+        const file = path11.join(this.root, filename);
+        const type = !existsSync10(file) ? 3 : event === "rename" ? 1 : 2;
+        const uri = pathToFileURL2(file).href;
         const previous = this.fileChanges.get(uri);
         this.fileChanges.set(uri, previous === 1 && type === 2 ? 1 : type);
         this.fileTimer ??= setTimeout(() => this.flushFileChanges(), WATCH_DEBOUNCE_MS);
@@ -2946,7 +3464,7 @@ var Hub = class {
     const changes = [...this.fileChanges].map(([uri, type]) => ({ uri, type }));
     this.fileChanges.clear();
     this.filesFlushedAt = Date.now();
-    this.trace(`-> didChangeWatchedFiles ${changes.length}: ${changes.slice(0, 3).map((c) => c.type + " " + path10.basename(c.uri)).join(", ")}`);
+    this.trace(`-> didChangeWatchedFiles ${changes.length}: ${changes.slice(0, 3).map((c) => c.type + " " + path11.basename(c.uri)).join(", ")}`);
     this.proc?.send({ jsonrpc: "2.0", method: "workspace/didChangeWatchedFiles", params: { changes } });
     if (changes.some((c) => /\.java$/i.test(c.uri))) this.onSourcesChanged();
     const uris = changes.map((c) => monacoForm(c.uri));
@@ -2961,6 +3479,7 @@ var Hub = class {
    */
   async settle(build) {
     const sleep2 = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    await this.primed;
     await sleep2(build ? 150 : 80);
     if (this.fileTimer) {
       clearTimeout(this.fileTimer);
@@ -3042,8 +3561,8 @@ var Hub = class {
     const inTabs = /* @__PURE__ */ new Map();
     const keep = [];
     const reopen = [];
-    const fileOf = (uri) => fileURLToPath(this.canonical.get(uriKey(uri)) ?? uri);
-    const exists = (key2, file) => disk.has(key2) ? disk.get(key2).text !== null : existsSync9(file);
+    const fileOf = (uri) => fileURLToPath2(this.canonical.get(uriKey(uri)) ?? uri);
+    const exists = (key2, file) => disk.has(key2) ? disk.get(key2).text !== null : existsSync10(file);
     const load = async (key2, file) => disk.has(key2) ? disk.get(key2).text : this.docs.get(key2)?.text ?? await readFile2(file, "utf8").catch(() => null);
     for (const op of ops) {
       if (op.kind === "edit") {
@@ -3067,7 +3586,7 @@ var Hub = class {
         const file = fileOf(op.uri);
         if (exists(key2, file) && (op.ignoreIfExists || !op.overwrite)) continue;
         disk.set(key2, { file, text: "" });
-        this.remember(pathToFileURL(file).href);
+        this.remember(pathToFileURL2(file).href);
         if (asker) reopen.push(file);
       } else if (op.kind === "rename") {
         const oldKey = uriKey(op.oldUri);
@@ -3079,13 +3598,13 @@ var Hub = class {
         if (text === null) return { applied: false, keep, failureReason: t(M5.cannotRead, oldFile) };
         disk.set(newKey, { file: newFile, text });
         disk.set(oldKey, { file: oldFile, text: null });
-        this.remember(pathToFileURL(newFile).href);
+        this.remember(pathToFileURL2(newFile).href);
         if (this.holders.get(oldKey)?.length) reopen.push(newFile);
       } else {
         const key2 = uriKey(op.uri);
         const file = fileOf(op.uri);
         if (!exists(key2, file) && op.ignoreIfNotExists) continue;
-        const directory = existsSync9(file) && statSync2(file).isDirectory();
+        const directory = existsSync10(file) && statSync2(file).isDirectory();
         disk.set(key2, { file, text: null, recursive: directory && op.recursive });
       }
     }
@@ -3093,7 +3612,7 @@ var Hub = class {
       if (text === null) {
         await rm2(file, { force: true, recursive: !!recursive });
       } else {
-        await mkdir3(path10.dirname(file), { recursive: true });
+        await mkdir3(path11.dirname(file), { recursive: true });
         await writeFile3(file, text, "utf8");
       }
     }
@@ -3102,7 +3621,7 @@ var Hub = class {
       if (owner) this.enqueue(owner, { jsonrpc: "2.0", method: APPLY_EDITS, params: { uri: monacoForm(this.canonical.get(key2) ?? key2), edits } });
     }
     for (const file of reopen) this.onOpenFile(file);
-    const written = [...disk.values()].map((d) => path10.basename(d.file) + (d.text === null ? " (deleted)" : ""));
+    const written = [...disk.values()].map((d) => path11.basename(d.file) + (d.text === null ? " (deleted)" : ""));
     this.log(`[hub] workspace edit: ${keep.length} edit(s) in the asking tab, ${inTabs.size} open file(s), on disk: ${written.join(", ") || "none"}`);
     return { applied: true, keep: asker && renamed.has(asker.primary) ? [] : keep };
   }
@@ -3398,7 +3917,7 @@ import { createHash as createHash3 } from "node:crypto";
 
 // src/worker/projectTree.ts
 import { readdirSync as readdirSync5 } from "node:fs";
-import path11 from "node:path";
+import path12 from "node:path";
 var javaLevel = (version) => {
   const m = /^(?:1\.)?(\d+)/.exec(version ?? "");
   return m ? Number(m[1]) : void 0;
@@ -3434,7 +3953,7 @@ function packagesIn(folder, budget) {
       packages.push({ name: name || "(default package)", files: kept });
     }
     for (const e of entries.filter((e2) => e2.isDirectory() && !e2.name.startsWith(".")).sort((a, b) => a.name.localeCompare(b.name))) {
-      walk2(path11.join(dir, e.name), name ? `${name}.${e.name}` : e.name, depth + 1);
+      walk2(path12.join(dir, e.name), name ? `${name}.${e.name}` : e.name, depth + 1);
     }
   };
   walk2(folder, "", 0);
@@ -3485,8 +4004,8 @@ function whyGoals(tool, library) {
 }
 
 // src/worker/buildTool.ts
-import { existsSync as existsSync10, readFileSync as readFileSync4 } from "node:fs";
-import path12 from "node:path";
+import { existsSync as existsSync11, readFileSync as readFileSync4 } from "node:fs";
+import path13 from "node:path";
 var M6 = messages({
   mvnCleanInstall: { en: "Clean, build and install to the local repository", zh: "\u6E05\u9664\u5F8C\u5EFA\u7F6E\u4E26\u5B89\u88DD\u5230\u672C\u6A5F\u5132\u5B58\u5EAB" },
   mvnCleanPackage: { en: "Clean and package", zh: "\u6E05\u9664\u5F8C\u6253\u5305" },
@@ -3518,27 +4037,27 @@ function readText(file) {
 function wrapperDir(dir, names, stop) {
   let current2 = dir;
   for (let i = 0; i < 8; i++) {
-    if (names.some((name) => existsSync10(path12.join(current2, name)))) return current2;
-    const parent = path12.dirname(current2);
-    if (parent === current2 || path12.relative(stop, parent).startsWith("..")) return null;
+    if (names.some((name) => existsSync11(path13.join(current2, name)))) return current2;
+    const parent = path13.dirname(current2);
+    if (parent === current2 || path13.relative(stop, parent).startsWith("..")) return null;
     current2 = parent;
   }
   return null;
 }
 var SAFE_MODULE = /^[\w.:/-]{1,200}$/;
 function mavenModules(root, depth = 3) {
-  const pom = readText(path12.join(root, "pom.xml")).replace(/<!--[\s\S]*?-->/g, "");
+  const pom = readText(path13.join(root, "pom.xml")).replace(/<!--[\s\S]*?-->/g, "");
   const found = [];
   for (const m of pom.matchAll(/<module>\s*([^<]+?)\s*<\/module>/g)) {
     const module = m[1].split("\\").join("/").replace(/\/pom\.xml$/, "").replace(/\/$/, "");
     if (!module || found.includes(module) || !SAFE_MODULE.test(module)) continue;
     found.push(module);
-    if (depth > 1) for (const inner of mavenModules(path12.join(root, module), depth - 1)) found.push(`${module}/${inner}`);
+    if (depth > 1) for (const inner of mavenModules(path13.join(root, module), depth - 1)) found.push(`${module}/${inner}`);
   }
   return [...new Set(found)];
 }
 function gradleModules(root) {
-  const settings = (readText(path12.join(root, "settings.gradle")) + "\n" + readText(path12.join(root, "settings.gradle.kts"))).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  const settings = (readText(path13.join(root, "settings.gradle")) + "\n" + readText(path13.join(root, "settings.gradle.kts"))).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
   const found = [];
   for (const m of settings.matchAll(/\binclude\s*\(?([^\n)]*)/g)) {
     for (const q of m[1].matchAll(/["']([^"']+)["']/g)) {
@@ -3554,8 +4073,8 @@ function moduleGoals(tool, goals, module) {
   return words.map((w) => w.startsWith("-") || w.startsWith(":") ? w : `${module}:${w}`).join(" ");
 }
 function detectBuild(root) {
-  if (existsSync10(path12.join(root, "pom.xml"))) {
-    const pom = readText(path12.join(root, "pom.xml"));
+  if (existsSync11(path13.join(root, "pom.xml"))) {
+    const pom = readText(path13.join(root, "pom.xml"));
     const goals = [
       { goals: "clean install", description: t(M6.mvnCleanInstall) },
       { goals: "clean package", description: t(M6.mvnCleanPackage) },
@@ -3569,10 +4088,10 @@ function detectBuild(root) {
     ];
     if (pom.includes("spring-boot-maven-plugin")) goals.unshift({ goals: "spring-boot:run", description: t(M6.springBootRun) });
     if (pom.includes("quarkus-maven-plugin")) goals.unshift({ goals: "quarkus:dev", description: t(M6.quarkusDev) });
-    return { tool: "maven", wrapper: wrapperDir(root, ["mvnw", "mvnw.cmd"], path12.parse(root).root) !== null, dir: root, goals, modules: mavenModules(root) };
+    return { tool: "maven", wrapper: wrapperDir(root, ["mvnw", "mvnw.cmd"], path13.parse(root).root) !== null, dir: root, goals, modules: mavenModules(root) };
   }
-  if (GRADLE_FILES.some((name) => existsSync10(path12.join(root, name)))) {
-    const script = readText(path12.join(root, "build.gradle")) + readText(path12.join(root, "build.gradle.kts"));
+  if (GRADLE_FILES.some((name) => existsSync11(path13.join(root, name)))) {
+    const script = readText(path13.join(root, "build.gradle")) + readText(path13.join(root, "build.gradle.kts"));
     const goals = [
       { goals: "build", description: t(M6.gradleBuild) },
       { goals: "clean build", description: t(M6.gradleCleanBuild) },
@@ -3585,7 +4104,7 @@ function detectBuild(root) {
     ];
     if (script.includes("org.springframework.boot")) goals.unshift({ goals: "bootRun", description: t(M6.springBootRun) });
     if (/\bapplication\b/.test(script)) goals.unshift({ goals: "run", description: t(M6.gradleRun) });
-    return { tool: "gradle", wrapper: wrapperDir(root, ["gradlew", "gradlew.bat"], path12.parse(root).root) !== null, dir: root, goals, modules: gradleModules(root) };
+    return { tool: "gradle", wrapper: wrapperDir(root, ["gradlew", "gradlew.bat"], path13.parse(root).root) !== null, dir: root, goals, modules: gradleModules(root) };
   }
   return null;
 }
@@ -3596,7 +4115,7 @@ function quote(text) {
 }
 function buildCommand(info, goals, cwd, platform = process.platform) {
   const win = platform === "win32";
-  const p = win ? path12.win32 : path12.posix;
+  const p = win ? path13.win32 : path13.posix;
   const wrapperNames = info.tool === "maven" ? win ? ["mvnw.cmd"] : ["mvnw"] : win ? ["gradlew.bat"] : ["gradlew"];
   const holder = wrapperDir(info.dir, wrapperNames, cwd);
   let program = info.tool === "maven" ? "mvn" : "gradle";
@@ -3620,11 +4139,11 @@ function validGoals(goals) {
 import { existsSync as existsSync16, mkdirSync as mkdirSync6, readFileSync as readFileSync12, realpathSync as realpathSync3, rmSync as rmSync2, writeFileSync as writeFileSync5 } from "node:fs";
 
 // src/worker/runner.ts
-import { existsSync as existsSync11, mkdirSync as mkdirSync2, mkdtempSync, readFileSync as readFileSync5, rmSync, writeFileSync } from "node:fs";
+import { existsSync as existsSync12, mkdirSync as mkdirSync3, mkdtempSync, readFileSync as readFileSync5, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
 import os6 from "node:os";
 import net2 from "node:net";
-import path13 from "node:path";
-import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL2 } from "node:url";
+import path14 from "node:path";
+import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL3 } from "node:url";
 
 // src/worker/dap.ts
 import net from "node:net";
@@ -4030,10 +4549,10 @@ var Runner = class {
         map.set(key(uri), file);
         let filePath = "";
         try {
-          filePath = fileURLToPath2(f.uriString);
+          filePath = fileURLToPath3(f.uriString);
         } catch {
         }
-        if (!isTestSource(path13.relative(this.host.root, filePath))) {
+        if (!isTestSource(path14.relative(this.host.root, filePath))) {
           covered += file.covered.length + file.partial.length;
           total += file.covered.length + file.partial.length + file.missed.length;
         }
@@ -4125,9 +4644,9 @@ ${t(M9.coverageFailed, error.message)}
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       try {
-        mkdirSync2(path13.dirname(this.host.stateFile), { recursive: true });
+        mkdirSync3(path14.dirname(this.host.stateFile), { recursive: true });
         const breakpoints = Object.fromEntries([...this.breakpoints.values()].map((b) => [b.uri, b.list.map(own)]));
-        writeFileSync(this.host.stateFile, JSON.stringify({ breakpoints, exceptionBreakpoints: this.exceptionBreakpoints, runArgs: Object.fromEntries(this.runArgs) }));
+        writeFileSync2(this.host.stateFile, JSON.stringify({ breakpoints, exceptionBreakpoints: this.exceptionBreakpoints, runArgs: Object.fromEntries(this.runArgs) }));
       } catch (error) {
         this.host.log(`[run] cannot save breakpoints: ${error.message}`);
       }
@@ -4141,13 +4660,13 @@ ${t(M9.coverageFailed, error.message)}
     for (const [k, entry] of targets) {
       let file;
       try {
-        file = fileURLToPath2(entry.uri);
+        file = fileURLToPath3(entry.uri);
       } catch {
         continue;
       }
       try {
         const body = await dap.request("setBreakpoints", {
-          source: { name: path13.basename(file), path: file },
+          source: { name: path14.basename(file), path: file },
           breakpoints: entry.list.map(own),
           sourceModified: false
         });
@@ -4198,7 +4717,7 @@ ${t(M9.coverageFailed, error.message)}
     let uri = options.uri;
     let named = options.mainClass;
     if (named?.startsWith("file:") && !named.startsWith("file://")) {
-      uri = pathToFileURL2(named.slice(5)).href;
+      uri = pathToFileURL3(named.slice(5)).href;
       named = void 0;
     }
     let target = named ? { mainClass: named, projectName: options.projectName ?? "" } : null;
@@ -4268,7 +4787,7 @@ ${t(M9.coverageFailed, error.message)}
   /** The project's test roots, for "run every test". */
   async testProjects() {
     if (!this.available) return [];
-    return await this.host.exec("vscode.java.test.findJavaProjects", [pathToFileURL2(this.host.root).href]) ?? [];
+    return await this.host.exec("vscode.java.test.findJavaProjects", [pathToFileURL3(this.host.root).href]) ?? [];
   }
   /** The test classes of a project or package item; a class or method item is itself. */
   async testClassesOf(item) {
@@ -4339,7 +4858,7 @@ ${t(M9.coverageFailed, error.message)}
           this.testsVersion++;
           this.publish();
         };
-        const coverageDir = coverage ? mkdtempSync(path13.join(os6.tmpdir(), "orca-java-coverage-")) : null;
+        const coverageDir = coverage ? mkdtempSync(path14.join(os6.tmpdir(), "orca-java-coverage-")) : null;
         if (coverageDir) results.onEnd = () => void this.readCoverage(session, first.projectName, coverageDir, baseTitle);
         const server = net2.createServer();
         session.server = server;
@@ -4390,7 +4909,7 @@ ${t(M9.coverageFailed, error.message)}
           classPaths,
           cwd: body.workingDirectory || this.host.root,
           args: joinArgs(args),
-          vmArgs: joinArgs([...body.vmArguments ?? [], ...coverageDir ? [`-javaagent:${this.host.jacocoAgent}=destfile=${path13.join(coverageDir, "jacoco.exec")}`] : []])
+          vmArgs: joinArgs([...body.vmArguments ?? [], ...coverageDir ? [`-javaagent:${this.host.jacocoAgent}=destfile=${path14.join(coverageDir, "jacoco.exec")}`] : []])
         });
         return { ok: true };
       } catch (error) {
@@ -4492,11 +5011,11 @@ ${message.attributes?.trace ?? message.attributes?.message ?? ""}
       javaExec = await this.host.exec("vscode.java.resolveJavaExecutable", [config.mainClass, config.projectName]) || void 0;
     } catch {
     }
-    const length = config.classPaths.join(path13.delimiter).length + config.modulePaths.join(path13.delimiter).length + config.args.length + config.vmArgs.length;
+    const length = config.classPaths.join(path14.delimiter).length + config.modulePaths.join(path14.delimiter).length + config.args.length + config.vmArgs.length;
     const limit = process.platform === "win32" ? 3e4 : 2e5;
     let shortenCommandLine = config.shortenCommandLine && config.shortenCommandLine !== "auto" ? config.shortenCommandLine : "none";
     if ((!config.shortenCommandLine || config.shortenCommandLine === "auto") && length > limit) {
-      const major = javaExec ? readJdk(path13.dirname(path13.dirname(javaExec)))?.major : void 0;
+      const major = javaExec ? readJdk(path14.dirname(path14.dirname(javaExec)))?.major : void 0;
       shortenCommandLine = major !== void 0 && major < 9 ? "jarmanifest" : "argfile";
     }
     const dap = await this.connect(session);
@@ -4510,7 +5029,7 @@ ${message.attributes?.trace ?? message.attributes?.message ?? ""}
         ...config.vmArgs ? [t(M9.withVmArgs, config.vmArgs)] : [],
         // Names only: values are often secrets.
         ...env.length ? [t(M9.withEnv, env.join(", "))] : [],
-        ...path13.resolve(config.cwd) !== path13.resolve(this.host.root) ? [t(M9.withCwd, config.cwd)] : []
+        ...path14.resolve(config.cwd) !== path14.resolve(this.host.root) ? [t(M9.withCwd, config.cwd)] : []
       ].join("\n") + "\n",
       "console"
     );
@@ -4596,7 +5115,7 @@ ${message.attributes?.trace ?? message.attributes?.message ?? ""}
     const source = frame.source?.path ?? "";
     let uri = null;
     if (/^jdt:/.test(source)) uri = this.host.tabUri(source);
-    else if (source && path13.isAbsolute(source) && existsSync11(source)) uri = this.host.tabUri(pathToFileURL2(source).href);
+    else if (source && path14.isAbsolute(source) && existsSync12(source)) uri = this.host.tabUri(pathToFileURL3(source).href);
     return { id: frame.id, name: String(frame.name ?? ""), uri, line: Number(frame.line ?? 0), column: Number(frame.column ?? 1), file: frame.source?.name ?? "" };
   }
   async frames(session, threadId) {
@@ -4841,8 +5360,8 @@ async function writeClipboard(text, platform = process.platform) {
 
 // src/worker/agentWatch.ts
 import { readFileSync as readFileSync6 } from "node:fs";
-import path14 from "node:path";
-import { fileURLToPath as fileURLToPath3 } from "node:url";
+import path15 from "node:path";
+import { fileURLToPath as fileURLToPath4 } from "node:url";
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 var WAIT_IN_HOOK_MS = 1500;
 var QUIET_MS = 700;
@@ -4872,7 +5391,7 @@ function introduced(before, after) {
 function reportText(errors, relative, source) {
   const byFile = /* @__PURE__ */ new Map();
   for (const e of errors) {
-    const file = fileURLToPath3(e.uri);
+    const file = fileURLToPath4(e.uri);
     const entry = byFile.get(file) ?? { path: relative(file), problems: [] };
     entry.problems.push({ line: e.line + 1, column: e.character + 1, severity: "error", message: e.message, code: e.code, text: source(file)?.split(/\r?\n/)[e.line] });
     byFile.set(file, entry);
@@ -4917,9 +5436,9 @@ function createAgentWatch(host) {
     const files = editedJavaFiles(event.tool, event.input);
     if (files.length) session.editStartedAt = Date.now();
     for (const file of files) {
-      const hub = hubOf(path14.resolve(file));
+      const hub = hubOf(path15.resolve(file));
       if (!hub) {
-        host.startFor?.(path14.resolve(file));
+        host.startFor?.(path15.resolve(file));
         continue;
       }
       hub.idleSince = Date.now();
@@ -4929,7 +5448,7 @@ function createAgentWatch(host) {
   function after(event) {
     const session = sessions.get(event.terminalId ?? `${event.agent}:${event.workspaceId ?? ""}`);
     if (!session) return;
-    const hubs2 = new Set(editedJavaFiles(event.tool, event.input).map((file) => hubOf(path14.resolve(file))).filter((hub) => !!hub && session.baselines.has(hub)));
+    const hubs2 = new Set(editedJavaFiles(event.tool, event.input).map((file) => hubOf(path15.resolve(file))).filter((hub) => !!hub && session.baselines.has(hub)));
     if (!hubs2.size) return;
     const version = ++session.version;
     const since = session.editStartedAt || Date.now();
@@ -4941,9 +5460,9 @@ function createAgentWatch(host) {
         found.push(...introduced(baseline, errorsOf(hub.problems(1e5).files)));
         session.baselines.delete(hub);
       }
-      host.log(`[agent] ${event.agent} edited ${[...hubs2].map((h) => path14.basename(h.root)).join(", ")}: ${found.length} new compile error(s) after ${Date.now() - since} ms`);
+      host.log(`[agent] ${event.agent} edited ${[...hubs2].map((h) => path15.basename(h.root)).join(", ")}: ${found.length} new compile error(s) after ${Date.now() - since} ms`);
       if (!found.length) return;
-      const sample = fileURLToPath3(found[0].uri);
+      const sample = fileURLToPath4(found[0].uri);
       const workspace = await host.workspaceOf(sample).catch(() => null);
       const texts = /* @__PURE__ */ new Map();
       const source = (file) => {
@@ -4956,7 +5475,7 @@ function createAgentWatch(host) {
         }
         return texts.get(file);
       };
-      session.report = reportText(found, (file) => workspace && inside(workspace, file) ? path14.relative(workspace, file).split(path14.sep).join("/") : file, source);
+      session.report = reportText(found, (file) => workspace && inside(workspace, file) ? path15.relative(workspace, file).split(path15.sep).join("/") : file, source);
     })().finally(() => {
       if (session.check === check) session.check = null;
     });
@@ -4966,8 +5485,8 @@ function createAgentWatch(host) {
 }
 
 // src/worker/viewStates.ts
-import { mkdirSync as mkdirSync3, readFileSync as readFileSync7, writeFileSync as writeFileSync2 } from "node:fs";
-import path15 from "node:path";
+import { mkdirSync as mkdirSync4, readFileSync as readFileSync7, writeFileSync as writeFileSync3 } from "node:fs";
+import path16 from "node:path";
 var MAX_FILES2 = 300;
 var WRITE_DELAY_MS = 2e3;
 var ViewStates = class _ViewStates {
@@ -4988,7 +5507,7 @@ var ViewStates = class _ViewStates {
     return this.entries;
   }
   static key(file) {
-    return path15.resolve(file).toLowerCase();
+    return path16.resolve(file).toLowerCase();
   }
   get(file) {
     return this.load().get(_ViewStates.key(file)) ?? null;
@@ -5006,8 +5525,8 @@ var ViewStates = class _ViewStates {
     this.timer = null;
     if (!this.entries) return;
     try {
-      mkdirSync3(path15.dirname(this.file), { recursive: true });
-      writeFileSync2(this.file, JSON.stringify([...this.entries]));
+      mkdirSync4(path16.dirname(this.file), { recursive: true });
+      writeFileSync3(this.file, JSON.stringify([...this.entries]));
     } catch {
     }
   }
@@ -5017,7 +5536,7 @@ var ViewStates = class _ViewStates {
 import { execFile } from "node:child_process";
 import { mkdtemp, realpath as realpath3, rm as rm3, writeFile as writeFile4 } from "node:fs/promises";
 import os7 from "node:os";
-import path16 from "node:path";
+import path17 from "node:path";
 function hunkRanges(diff) {
   const out = [];
   for (const m of diff.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
@@ -5040,18 +5559,18 @@ async function changedLines(file, text) {
   let top;
   let old;
   try {
-    top = (await git(["rev-parse", "--show-toplevel"], path16.dirname(file))).trim();
+    top = (await git(["rev-parse", "--show-toplevel"], path17.dirname(file))).trim();
     top = await realpath3(top);
-    const relative = path16.relative(top, await realpath3(file)).split(path16.sep).join("/");
+    const relative = path17.relative(top, await realpath3(file)).split(path17.sep).join("/");
     if (!relative || relative.startsWith("..")) return null;
     old = await git(["show", `HEAD:${relative}`], top);
   } catch {
     return null;
   }
-  const dir = await mkdtemp(path16.join(os7.tmpdir(), "orca-java-diff-"));
+  const dir = await mkdtemp(path17.join(os7.tmpdir(), "orca-java-diff-"));
   try {
-    const before = path16.join(dir, "before.java");
-    const after = path16.join(dir, "after.java");
+    const before = path17.join(dir, "before.java");
+    const after = path17.join(dir, "after.java");
     await writeFile4(before, old);
     await writeFile4(after, text);
     const diff = await git(["diff", "--no-index", "--no-color", "--no-ext-diff", "-U0", "--ignore-cr-at-eol", before, after], dir, [0, 1]);
@@ -5078,7 +5597,7 @@ async function changedJavaFiles(root, limit = 200) {
     const code = entry.slice(0, 2);
     const relative = entry.slice(3);
     const before = code === "??" || code.includes("A") ? null : await git(["show", `HEAD:${relative}`], top, [0], 5e3).catch(() => null);
-    files.push({ path: path16.join(top, ...relative.split("/")), relative, before, deleted: code.includes("D") });
+    files.push({ path: path17.join(top, ...relative.split("/")), relative, before, deleted: code.includes("D") });
   }
   return { files, truncated: entries.length > limit };
 }
@@ -5281,475 +5800,6 @@ function apiChangesText(files) {
     }
   }
   return lines2.join("\n");
-}
-
-// src/worker/agentQuery.ts
-import { randomBytes as randomBytes2, timingSafeEqual } from "node:crypto";
-import { existsSync as existsSync12, mkdirSync as mkdirSync4, realpathSync as realpathSync2, writeFileSync as writeFileSync3 } from "node:fs";
-import http2 from "node:http";
-import path17 from "node:path";
-import { fileURLToPath as fileURLToPath4, pathToFileURL as pathToFileURL3 } from "node:url";
-
-// src/worker/agentMcp.ts
-var MCP_SCRIPT = `#!/usr/bin/env node
-// orca-java MCP server (stdio), written by the Orca Java plugin: the Java language server's answers
-// as tools. Each call goes to the plugin's endpoint on 127.0.0.1 (port and token in endpoint.json).
-import { readFileSync } from 'node:fs'
-import http from 'node:http'
-import path from 'node:path'
-import readline from 'node:readline'
-import { fileURLToPath } from 'node:url'
-
-const dir = path.dirname(fileURLToPath(import.meta.url))
-const location = {
-  type: 'string',
-  description: 'A place in a Java file: path.java:line, then :column or :name, e.g. src/main/java/demo/Greeter.java:12:greet. Lines and columns are 1-based; the path is absolute or relative to the workspace.',
-}
-const at = { type: 'object', properties: { location }, required: ['location'] }
-const TOOLS = [
-  { name: 'java_definition', description: 'Where a Java name (class, method, field, variable) is declared.', inputSchema: at, args: (a) => ['definition', a.location] },
-  { name: 'java_references', description: 'Every place that uses a Java name, across the project. Use before renaming, changing or deleting it.', inputSchema: at, args: (a) => ['references', a.location] },
-  { name: 'java_callers', description: 'The methods that call a method, with where.', inputSchema: at, args: (a) => ['callers', a.location] },
-  { name: 'java_implementations', description: 'The implementations of an interface, abstract class or method.', inputSchema: at, args: (a) => ['implementations', a.location] },
-  { name: 'java_subtypes', description: 'The classes that directly extend or implement a type.', inputSchema: at, args: (a) => ['subtypes', a.location] },
-  { name: 'java_supertypes', description: 'What a type directly extends and implements.', inputSchema: at, args: (a) => ['supertypes', a.location] },
-  { name: 'java_hover', description: 'The type, signature and Javadoc of a Java name.', inputSchema: at, args: (a) => ['hover', a.location] },
-  {
-    name: 'java_outline',
-    description: 'The types and members of a Java file, with line numbers (Lombok-generated members included).',
-    inputSchema: { type: 'object', properties: { file: { type: 'string', description: 'The .java file, absolute or relative to the workspace.' } }, required: ['file'] },
-    args: (a) => ['outline', a.file],
-  },
-  {
-    name: 'java_symbols',
-    description: 'Find classes, methods and fields by name across the project and its libraries.',
-    inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'A name or part of one, e.g. Greeter or greet.' } }, required: ['query'] },
-    args: (a) => ['symbols', a.query],
-  },
-  {
-    name: 'java_problems',
-    description: 'The compile errors (and warnings) right now, after your edits: waits for the rebuild of files just changed on disk.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        path: { type: 'string', description: 'Only this file or folder (absolute or relative to the workspace). Default: the whole workspace.' },
-        errorsOnly: { type: 'boolean', description: 'Leave warnings out.' },
-      },
-    },
-    args: (a) => ['problems', ...(a.errorsOnly ? ['--errors'] : []), ...(a.path ? [a.path] : [])],
-  },
-  { name: 'java_api_changes', description: 'Public and protected API added or removed since the last git commit, per type.', inputSchema: { type: 'object', properties: {} }, args: () => ['api-changes'] },
-]
-
-function ask(args) {
-  return new Promise((resolve) => {
-    let endpoint
-    try {
-      endpoint = JSON.parse(readFileSync(path.join(dir, 'endpoint.json'), 'utf8'))
-    } catch {
-      return resolve({ ok: false, text: 'The Orca Java plugin is not running: open Orca and check that Brewhale is enabled.' })
-    }
-    const body = JSON.stringify({ token: endpoint.token, cwd: process.cwd(), args })
-    const request = http.request(
-      { host: '127.0.0.1', port: endpoint.port, method: 'POST', path: '/query', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } },
-      (response) => {
-        let out = ''
-        response.setEncoding('utf8')
-        response.on('data', (chunk) => (out += chunk))
-        response.on('end', () => resolve({ ok: response.statusCode === 200, text: out.replace(/^orca-java: /, '') }))
-      },
-    )
-    request.setTimeout(150000, () => request.destroy(new Error('timed out')))
-    request.on('error', (error) => resolve({ ok: false, text: 'Cannot reach the Orca Java plugin (' + error.message + '). Is Orca open?' }))
-    request.end(body)
-  })
-}
-
-const send = (message) => process.stdout.write(JSON.stringify(message) + '\\n')
-const VERSIONS = ['2024-11-05', '2025-03-26', '2025-06-18']
-
-async function handle(message) {
-  const { id, method, params } = message
-  if (id === undefined || id === null) return // a notification
-  const reply = (result) => send({ jsonrpc: '2.0', id, result })
-  if (method === 'initialize') {
-    const asked = params && params.protocolVersion
-    return reply({
-      protocolVersion: VERSIONS.includes(asked) ? asked : VERSIONS[VERSIONS.length - 1],
-      capabilities: { tools: {} },
-      serverInfo: { name: 'orca-java', version: '1' },
-      instructions: 'Answers from the Java language server in Orca. The first question about a project starts its server, which can take a minute; unsaved changes in Java editor tabs are included. Prefer these tools over grep for Java declarations, uses, callers, types and compile errors. Before changing, renaming or deleting a method, field or type, list its uses with java_references (or java_callers). After editing Java files, check java_problems with errorsOnly before building or running tests.',
-    })
-  }
-  if (method === 'ping') return reply({})
-  if (method === 'tools/list') return reply({ tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) })
-  if (method === 'tools/call') {
-    const tool = TOOLS.find((t) => t.name === (params && params.name))
-    if (!tool) return send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown tool ' + (params && params.name) } })
-    const args = tool.args((params && params.arguments) || {})
-    if (args.some((a) => typeof a !== 'string' || !a)) return reply({ content: [{ type: 'text', text: 'Missing or empty argument.' }], isError: true })
-    const { ok, text } = await ask(args)
-    return reply({ content: [{ type: 'text', text }], isError: !ok })
-  }
-  send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found: ' + method } })
-}
-
-const lines = readline.createInterface({ input: process.stdin })
-lines.on('line', (line) => {
-  if (!line.trim()) return
-  let message
-  try {
-    message = JSON.parse(line)
-  } catch {
-    return send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
-  }
-  handle(message).catch((error) => send({ jsonrpc: '2.0', id: message.id ?? null, error: { code: -32603, message: String(error && error.message || error) } }))
-})
-lines.on('close', () => process.exit(0))
-`;
-
-// src/worker/agentQuery.ts
-var USAGE = `orca-java: ask the Java language server running in Orca.
-
-  orca-java definition <file>:<line>[:<column>|:<name>]     where a name is declared
-  orca-java references <file>:<line>[:<column>|:<name>]     every use of it
-  orca-java callers <file>:<line>[:<column>|:<name>]        the methods that call it
-  orca-java implementations <file>:<line>[:<column>|:<name>]
-  orca-java subtypes <file>:<line>[:<column>|:<name>]       the classes that extend or implement a type
-  orca-java supertypes <file>:<line>[:<column>|:<name>]     what a type extends and implements
-  orca-java hover <file>:<line>[:<column>|:<name>]          its type, signature and Javadoc
-  orca-java outline <file>                                  the types and members of a file
-  orca-java symbols <query>                                 find types and members by name
-  orca-java problems [--errors] [<file or folder>]          compile errors (and warnings) now
-  orca-java api-changes                                     public API changes since the last commit
-
-Lines and columns are 1-based. <name> picks the column of that name on the line, e.g.
-src/main/java/demo/Greeter.java:12:greet. Paths are relative to the current folder.
-The first question about a project starts its language server in Orca (that can take a minute);
-it stops after 10 minutes without questions. Unsaved changes in Orca's Java editor tabs are included.`;
-var SYMBOL_KINDS = ["", "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum", "interface", "function", "variable", "constant", "string", "number", "boolean", "array", "object", "key", "null", "enum constant", "struct", "event", "operator", "type parameter"];
-var SEVERITY = { 1: "error", 2: "warning", 3: "info", 4: "hint" };
-var KEYWORDS = /* @__PURE__ */ new Set(["public", "protected", "private", "static", "final", "abstract", "synchronized", "native", "default", "void", "return", "new", "class", "interface", "enum", "record", "extends", "implements", "throws", "this", "super", "if", "for", "while", "var", "int", "long", "boolean", "double", "float", "char", "byte", "short"]);
-var QueryError = class extends Error {
-};
-function parseLocation(arg, cwd) {
-  const m = /^(.+?\.java):(\d+)(?::(.+))?$/i.exec(arg.trim());
-  if (!m) throw new QueryError(`Expected <file>.java:<line>[:<column>|:<name>], got "${arg}"`);
-  const rest = m[3] ?? null;
-  const column = rest && /^\d+$/.test(rest) ? Number(rest) : null;
-  const file = process.platform === "win32" ? m[1].replace(/^\/([a-zA-Z])\//, "$1:/") : m[1];
-  return { file: path17.resolve(cwd, file), line: Number(m[2]), column, name: rest && column === null ? rest : null };
-}
-function pickCharacter(text, column, name) {
-  if (column !== null) return Math.max(0, column - 1);
-  if (name) {
-    if (!/^[A-Za-z_$][\w$]*$/.test(name)) throw new QueryError(`"${name}" is not a Java name; use :<column> instead`);
-    const at = new RegExp(`(?<![\\w$])${name.replace(/[$.]/g, "\\$&")}(?![\\w$])`).exec(text);
-    if (!at) throw new QueryError(`"${name}" is not on that line: ${text.trim()}`);
-    return at.index;
-  }
-  const ids = [...text.matchAll(/[A-Za-z_$][\w$]*/g)].filter((m) => !KEYWORDS.has(m[0]));
-  const paren = text.indexOf("(");
-  const beforeParen = ids.filter((m) => paren >= 0 && m.index < paren).pop();
-  if (beforeParen) return beforeParen.index;
-  const stop = text.search(/[=;{]/);
-  const beforeStop = ids.filter((m) => stop < 0 || m.index < stop).pop();
-  if (beforeStop) return beforeStop.index;
-  throw new QueryError(`Nothing to ask about on that line; add :<name> or :<column>`);
-}
-function libraryName(uri) {
-  const m = /^jdt:\/\/contents\/[^/]+\/([^/]+)\/([^?]+?)\.class/.exec(decodeURIComponent(uri));
-  return m ? `${m[1]}.${m[2]} (library)` : null;
-}
-var Printer = class {
-  constructor(hub, cwd) {
-    this.hub = hub;
-    this.cwd = cwd;
-  }
-  hub;
-  cwd;
-  texts = /* @__PURE__ */ new Map();
-  path(file) {
-    const relative = path17.relative(this.cwd, file);
-    return relative && !relative.startsWith("..") && !path17.isAbsolute(relative) ? relative.split(path17.sep).join("/") : file;
-  }
-  async lineOf(file, line) {
-    if (!this.texts.has(file)) this.texts.set(file, (await this.hub.currentText(file))?.split(/\r?\n/) ?? null);
-    return this.texts.get(file)?.[line];
-  }
-  /** `path:line:column  code`, or the library class. */
-  async location(uri, range) {
-    if (!uri.startsWith("file:")) return libraryName(uri) ?? uri;
-    const file = fileURLToPath4(uri);
-    const start = range?.start ?? { line: 0, character: 0 };
-    const code = (await this.lineOf(file, start.line))?.trim();
-    return `${this.path(file)}:${start.line + 1}:${start.character + 1}${code ? `  ${code}` : ""}`;
-  }
-};
-var asList = (result) => Array.isArray(result) ? result : result ? [result] : [];
-var locationOf = (l) => ({ uri: l.targetUri ?? l.uri, range: l.targetSelectionRange ?? l.range });
-async function answer(host, cwd, args) {
-  const used = /* @__PURE__ */ new Set();
-  const text = await answerWith(host, cwd, args, used);
-  const notices = [...new Set([...used].map((hub) => hub.limits?.()).filter((n) => !!n))];
-  return notices.length ? `${text}
-
-${notices.join("\n")}` : text;
-}
-function real(p) {
-  try {
-    return realpathSync2.native(p);
-  } catch {
-    return p;
-  }
-}
-async function answerWith(host, callerCwd, args, used) {
-  const [command, ...rest] = args;
-  if (!command || command === "help" || command === "--help" || command === "-h") return USAGE;
-  const cwd = real(callerCwd);
-  const roots = await host.roots?.() ?? [];
-  const resolve = (relative) => {
-    const here = path17.resolve(cwd, relative);
-    if (existsSync12(here) || path17.isAbsolute(relative)) return real(here);
-    return real(roots.map((root) => path17.resolve(root, relative)).find((p) => existsSync12(p)) ?? here);
-  };
-  const hubOf = async (fileOrDir) => {
-    const hub = await host.hubFor(fileOrDir);
-    if (!hub) throw new QueryError(`No Java project found for ${fileOrDir}: it is not inside a workspace open in Orca.`);
-    used.add(hub);
-    return hub;
-  };
-  const hubsOf = async (dir) => {
-    const list = await host.hubsFor?.(dir) ?? [];
-    list.forEach((hub) => used.add(hub));
-    return list.length ? list : [await hubOf(dir)];
-  };
-  const settled = async (hub, build = false) => {
-    await hub.settle?.(build);
-    return hub;
-  };
-  if (["definition", "references", "callers", "implementations", "hover", "subtypes", "supertypes"].includes(command)) {
-    if (!rest[0]) throw new QueryError(`Usage: orca-java ${command} <file>:<line>[:<column>|:<name>]`);
-    const parsed = parseLocation(rest[0], cwd);
-    const where = { ...parsed, file: resolve(path17.relative(cwd, parsed.file)) };
-    const hub = await settled(await hubOf(where.file));
-    const out = new Printer(hub, cwd);
-    const text = await out.lineOf(where.file, where.line - 1);
-    if (text === void 0) throw new QueryError(`${out.path(where.file)} has no line ${where.line}`);
-    const position = { line: where.line - 1, character: pickCharacter(text, where.column, where.name) };
-    const textDocument = { uri: pathToFileURL3(where.file).href };
-    const target = `${out.path(where.file)}:${position.line + 1}:${position.character + 1}`;
-    if (command === "hover") {
-      const result = await hub.query("textDocument/hover", { textDocument, position });
-      const contents = asList(result?.contents).map((c) => typeof c === "string" ? c : c.value ?? "").join("\n\n").trim();
-      return contents || `Nothing known about ${target}`;
-    }
-    if (command === "subtypes" || command === "supertypes") {
-      const items = asList(await hub.query("textDocument/prepareTypeHierarchy", { textDocument, position }));
-      if (!items.length) return `No type at ${target}`;
-      const lines3 = [];
-      for (const item of items) {
-        const found2 = asList(await hub.query(`typeHierarchy/${command}`, { item }, 6e4));
-        lines3.push(`${found2.length ? found2.length : "No"} ${command === "subtypes" ? "direct subtype(s)" : "direct supertype(s)"} of ${item.name}${item.detail ? ` (${item.detail})` : ""}:`);
-        for (const t2 of found2) lines3.push(`${SYMBOL_KINDS[t2.kind] ?? "type"} ${t2.detail ? `${t2.detail}.` : ""}${t2.name}  ${await out.location(t2.uri, t2.selectionRange)}`);
-      }
-      return lines3.join("\n");
-    }
-    if (command === "callers") {
-      const items = asList(await hub.query("textDocument/prepareCallHierarchy", { textDocument, position }));
-      if (!items.length) return `No method at ${target}`;
-      const lines3 = [];
-      for (const item of items) {
-        const calls = asList(await hub.query("callHierarchy/incomingCalls", { item }, 6e4));
-        lines3.push(`${calls.length ? calls.length : "No"} caller(s) of ${item.name}${item.detail ? ` (${item.detail})` : ""}:`);
-        for (const call of calls) {
-          for (const range of call.fromRanges?.length ? call.fromRanges : [call.from.selectionRange]) lines3.push(`${await out.location(call.from.uri, range)}    in ${call.from.name}${call.from.detail ? ` (${call.from.detail})` : ""}`);
-        }
-      }
-      return lines3.join("\n");
-    }
-    const method = command === "definition" ? "textDocument/definition" : command === "references" ? "textDocument/references" : "textDocument/implementation";
-    const params = command === "references" ? { textDocument, position, context: { includeDeclaration: false } } : { textDocument, position };
-    const found = asList(await hub.query(method, params, 6e4)).map(locationOf);
-    const word = /^[\w$]+/.exec(text.slice(position.character))?.[0] ?? target;
-    if (!found.length) return `No ${command} found for ${word} at ${target}`;
-    const lines2 = [`${found.length} ${command === "definition" ? "definition(s)" : command === "references" ? "reference(s)" : "implementation(s)"} of ${word}:`];
-    for (const l of found.slice(0, 300)) lines2.push(await out.location(l.uri, l.range));
-    if (found.length > 300) lines2.push(`\u2026 and ${found.length - 300} more`);
-    return lines2.join("\n");
-  }
-  if (command === "outline") {
-    if (!rest[0]) throw new QueryError("Usage: orca-java outline <file>");
-    const file = resolve(rest[0]);
-    const hub = await settled(await hubOf(file));
-    const out = new Printer(hub, cwd);
-    const symbols = asList(await hub.query("textDocument/documentSymbol", { textDocument: { uri: pathToFileURL3(file).href } }));
-    const lines2 = [`Outline of ${out.path(file)}:`];
-    const walk2 = (list, depth) => {
-      for (const s of list) {
-        const line = (s.selectionRange ?? s.location?.range)?.start?.line ?? 0;
-        lines2.push(`${"  ".repeat(depth)}${line + 1}: ${SYMBOL_KINDS[s.kind] ?? "symbol"} ${s.name}${s.detail ? ` ${s.detail}` : ""}`);
-        if (Array.isArray(s.children)) walk2(s.children, depth + 1);
-      }
-    };
-    walk2(symbols, 0);
-    return lines2.length > 1 ? lines2.join("\n") : `${out.path(file)} has no types`;
-  }
-  if (command === "symbols") {
-    const query = rest.join(" ").trim();
-    if (!query) throw new QueryError("Usage: orca-java symbols <query>");
-    const hubs2 = await hubsOf(cwd);
-    const out = new Printer(hubs2[0], cwd);
-    const found = [];
-    const seen = /* @__PURE__ */ new Set();
-    for (const hub of hubs2) {
-      await settled(hub);
-      for (const s of asList(await hub.query("workspace/symbol", { query }, 6e4))) {
-        const key2 = `${s.location?.uri}#${s.location?.range?.start?.line}#${s.name}`;
-        if (!seen.has(key2)) found.push(s);
-        seen.add(key2);
-      }
-    }
-    found.sort((a, b) => Number(!String(a.location?.uri).startsWith("file:")) - Number(!String(b.location?.uri).startsWith("file:")));
-    if (!found.length) return `No symbols match "${query}"`;
-    const lines2 = [`Symbols matching "${query}":`];
-    for (const s of found.slice(0, 50)) lines2.push(`${SYMBOL_KINDS[s.kind] ?? "symbol"} ${s.containerName ? `${s.containerName}.` : ""}${s.name}  ${await out.location(s.location.uri, s.location.range)}`);
-    if (found.length > 50) lines2.push(`\u2026 and ${found.length - 50} more; narrow the query`);
-    return lines2.join("\n");
-  }
-  if (command === "problems") {
-    const errorsOnly = rest.includes("--errors");
-    const target = rest.find((a) => a !== "--errors");
-    const scope = target ? resolve(target) : cwd;
-    const hubs2 = await hubsOf(scope);
-    const out = new Printer(hubs2[0], cwd);
-    let truncated = false;
-    const files = [];
-    for (const hub of hubs2) {
-      await settled(hub, true);
-      const some = hub.problems();
-      files.push(...some.files);
-      truncated ||= some.truncated;
-    }
-    const within = (file) => {
-      const relative = path17.relative(scope, file);
-      return relative === "" || !relative.startsWith("..") && !path17.isAbsolute(relative);
-    };
-    const list = [];
-    for (const f of files) {
-      let file;
-      try {
-        file = fileURLToPath4(f.uri);
-      } catch {
-        continue;
-      }
-      if (!within(file) || !existsSync12(file)) continue;
-      const problems = [];
-      for (const d of f.diagnostics) {
-        problems.push({
-          line: d.range.start.line + 1,
-          column: d.range.start.character + 1,
-          severity: SEVERITY[d.severity ?? 1] ?? "info",
-          message: String(d.message),
-          code: d.code === void 0 || d.code === null ? void 0 : String(d.code),
-          text: await out.lineOf(file, d.range.start.line)
-        });
-      }
-      list.push({ path: out.path(file), problems });
-    }
-    const text = problemsText(list, { scope: target ? out.path(scope) : "this folder", includeWarnings: !errorsOnly });
-    return truncated ? `${text}
-(the language server listed only the first problems)` : text;
-  }
-  if (command === "api-changes") return (await Promise.all((await hubsOf(cwd)).map((hub) => host.apiChanges(hub)))).join("\n\n");
-  throw new QueryError(`Unknown command "${command}".
-
-${USAGE}`);
-}
-var CLI_SCRIPT = `#!/usr/bin/env node
-// orca-java: ask the Java language server running in Orca (written by the Orca Java plugin).
-import { readFileSync } from 'node:fs'
-import http from 'node:http'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-
-const dir = path.dirname(fileURLToPath(import.meta.url))
-let endpoint
-try {
-  endpoint = JSON.parse(readFileSync(path.join(dir, 'endpoint.json'), 'utf8'))
-} catch {
-  console.error('orca-java: the Orca Java plugin is not running (open Orca and check that Brewhale is enabled).')
-  process.exit(2)
-}
-const body = JSON.stringify({ token: endpoint.token, cwd: process.cwd(), args: process.argv.slice(2) })
-const request = http.request(
-  { host: '127.0.0.1', port: endpoint.port, method: 'POST', path: '/query', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } },
-  (response) => {
-    let out = ''
-    response.setEncoding('utf8')
-    response.on('data', (chunk) => (out += chunk))
-    response.on('end', () => {
-      ;(response.statusCode === 200 ? process.stdout : process.stderr).write(out.endsWith('\\n') ? out : out + '\\n')
-      process.exit(response.statusCode === 200 ? 0 : 1)
-    })
-  },
-)
-request.setTimeout(150000, () => request.destroy(new Error('timed out')))
-request.on('error', (error) => {
-  console.error('orca-java: cannot reach the Orca Java plugin (' + error.message + '). Is Orca open?')
-  process.exit(2)
-})
-request.end(body)
-`;
-var agentDir = (state) => process.env.ORCA_JAVA_AGENT_DIR || path17.join(state, "agent");
-async function startAgentQueries(dir, host, log) {
-  const token = randomBytes2(24).toString("hex");
-  const expected = Buffer.from(token);
-  const server = http2.createServer((req, res) => {
-    const reply = (status, text) => {
-      res.writeHead(status, { "content-type": "text/plain; charset=utf-8" });
-      res.end(text);
-    };
-    const port2 = server.address()?.port;
-    if (req.method !== "POST" || req.url !== "/query" || req.headers.host !== `127.0.0.1:${port2}` || !String(req.headers["content-type"]).startsWith("application/json")) return reply(404, "not found");
-    let body = "";
-    req.setEncoding("utf8");
-    req.on("data", (chunk) => {
-      body += chunk;
-      if (body.length > 65536) req.destroy();
-    });
-    req.on("end", async () => {
-      let input;
-      try {
-        input = JSON.parse(body);
-      } catch {
-        return reply(400, "bad request");
-      }
-      const given = Buffer.from(String(input.token ?? ""));
-      if (given.length !== expected.length || !timingSafeEqual(given, expected)) return reply(403, "forbidden");
-      const args = Array.isArray(input.args) ? input.args.map(String) : [];
-      const cwd = typeof input.cwd === "string" && path17.isAbsolute(input.cwd) ? input.cwd : process.cwd();
-      try {
-        reply(200, await answer(host, cwd, args));
-      } catch (error) {
-        if (!(error instanceof QueryError)) log(`[agent] ${args.join(" ")}: ${error?.message ?? error}`);
-        reply(400, `orca-java: ${error?.message ?? error}`);
-      }
-    });
-  });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", () => resolve());
-  });
-  const port = server.address().port;
-  mkdirSync4(dir, { recursive: true });
-  writeFileSync3(path17.join(dir, "orca-java.mjs"), CLI_SCRIPT);
-  writeFileSync3(path17.join(dir, "mcp.mjs"), MCP_SCRIPT);
-  writeFileSync3(path17.join(dir, "orca-java.cmd"), '@node "%~dp0orca-java.mjs" %*\r\n');
-  writeFileSync3(path17.join(dir, "orca-java"), '#!/bin/sh\nexec node "$(dirname "$0")/orca-java.mjs" "$@"\n', { mode: 493 });
-  writeFileSync3(path17.join(dir, "endpoint.json"), JSON.stringify({ port, token, pid: process.pid }), { mode: 384 });
-  log(`[agent] queries on 127.0.0.1:${port} (${path17.join(dir, "orca-java.mjs")})`);
-  return () => server.close();
 }
 
 // src/worker/ciConfig.ts
