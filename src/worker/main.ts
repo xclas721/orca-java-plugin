@@ -99,6 +99,17 @@ const M = messages({
     en: 'A project is not trusted yet, so its server runs in lightweight mode (no build import, fewer answers). To trust it, run "Java: Trust Current Workspace" from the command palette.',
     zh: '有專案還沒被信任，所以它的伺服器用輕量模式（不匯入建置，能回答的比較少）。要信任，從命令面板執行「Java: Trust Current Workspace」。',
   },
+  notifyTitle: { en: 'Java', zh: 'Java' },
+  runtimeTitle: { en: 'Java language servers', zh: 'Java 語言伺服器' },
+  runtimeMore: {
+    en: "Full details (JDK, Lombok, frameworks, CI): click the status bar of a Java tab → Java: Show Runtime Info",
+    zh: '完整資訊（JDK、Lombok、框架、CI）：點 Java 分頁的狀態列 → Java：顯示執行環境資訊',
+  },
+  runtimeUntrusted: { en: ' (not trusted)', zh: '（未信任）' },
+  clipboardFailedShort: {
+    en: "Could not write to the clipboard: in a Java tab, run Copy Agent Instructions from its Command Palette",
+    zh: '無法寫入剪貼簿：請在 Java 分頁的命令面板執行「複製給 agent 的說明」',
+  },
 })
 
 const MAX_HUBS = 3
@@ -366,6 +377,19 @@ export default function activate(orca: OrcaWorkerApi): void {
       hub.startForAgents(agentCapabilities())
     }
     return readyFor(hub)
+  }
+
+  /**
+   * Orca shows nothing a palette command returns, so its outcome is also a notification
+   * (notifications:show; Orca puts the plugin's id before the title). Returns `body`.
+   */
+  async function tell(title: string, body: string): Promise<string> {
+    try {
+      await orca.host.call('notifications.show', { title, body })
+    } catch {
+      // An Orca without notifications, or one that has not granted them: the result still returns.
+    }
+    return body
   }
 
   // The status bar item (contributes.statusBarItems) shows what runs; having one also keeps this
@@ -914,9 +938,11 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('agentQueryInfo', () => ({ enabled: !!stopAgentQueries, command: agentCommand(), script: agentScript(), usage: USAGE }))
   // The same text from Orca's command palette: agents first, so no Java tab needs to be open.
   orca.commands.register('copyAgentInstructions', async () => {
-    if (!stopAgentQueries) return t(M.agentQueriesOff)
+    if (!stopAgentQueries) return tell(t(M.notifyTitle), t(M.agentQueriesOff))
     const text = agentInstructionsText(agentCommand(), USAGE)
-    return (await writeClipboard(text)) ? t(M.instructionsCopied) : `${t(M.clipboardFailed)}\n\n${text}`
+    if (await writeClipboard(text)) return tell(t(M.notifyTitle), t(M.instructionsCopied))
+    await tell(t(M.notifyTitle), t(M.clipboardFailedShort))
+    return `${t(M.clipboardFailed)}\n\n${text}`
   })
 
   // The project view (src/worker/projectTree.ts): modules, source folders, packages, libraries.
@@ -1035,8 +1061,10 @@ export default function activate(orca: OrcaWorkerApi): void {
   ] as const) {
     orca.commands.register(id, async () => {
       const workspace = await focusedWorkspace()
-      if (!workspace) return t(M.noWorkspace)
+      if (!workspace) return tell(t(M.notifyTitle), t(M.noWorkspace))
       setTrust(workspace.path, value)
+      // The notification names the folder only (Orca also sends it to paired phones); the result has the path.
+      await tell(t(M.notifyTitle), t(value ? M.trusted : M.untrusted, path.basename(workspace.path) || workspace.path))
       return t(value ? M.trusted : M.untrusted, workspace.path)
     })
   }
@@ -1157,11 +1185,16 @@ export default function activate(orca: OrcaWorkerApi): void {
     const running = [...hubs.values()]
     base = null
     await Promise.all(running.map((hub) => restartHub(hub, false)))
-    return running.length ? t(M.restarted, running.length) : t(M.noneRunning)
+    return tell(t(M.notifyTitle), running.length ? t(M.restarted, running.length) : t(M.noneRunning))
   })
-  orca.commands.register('runtimeInfo', () => {
-    const running = [...hubs.values()]
-    return running.length ? running.map((hub) => hub.info().join('\n')).join('\n\n') : t(M.noneRunningHint)
+  // Also what clicking the status bar item does. The notification has a line per project, by folder
+  // name (Orca also sends it to paired phones); the full lines stay the command's result.
+  orca.commands.register('runtimeInfo', async () => {
+    const running = [...hubs.values()].filter((hub) => hub.alive)
+    if (!running.length) return tell(t(M.runtimeTitle), t(M.noneRunningHint))
+    const summary = running.map((hub) => `${path.basename(hub.root) || hub.root}: ${hub.statusText}${hub.untrusted ? t(M.runtimeUntrusted) : ''}`)
+    await tell(t(M.runtimeTitle), [...summary, t(M.runtimeMore)].join('\n'))
+    return running.map((hub) => hub.info().join('\n')).join('\n\n')
   })
 
   orca.panels.handle('debug', (input) => {

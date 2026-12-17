@@ -83,6 +83,8 @@ The editor's status bar shows the language server's state; click it to restart, 
 
 **Privacy.** Brewhale sends nothing about you or your code anywhere: no telemetry, no error reports. It goes online only to download its own components, pinned and checked against their SHA-256, and a JDK when you accept the offer. **Download proxy** covers corporate networks, and **Download JDT LS automatically** can be turned off to work offline with your own JDT LS. A trusted build downloads its dependencies the way it would on the command line.
 
+**Notifications.** Orca's command palette shows nothing a command returns, so Brewhale's palette commands, and clicking **Java** in Orca's status bar, report back with an Orca notification. Orca also forwards notifications to phones paired with Orca Mobile. These name a project by its folder only, never a full path or code.
+
 **Agent queries** are read-only. They are served on 127.0.0.1 only, with a token kept in a folder only you can read, and can be turned off with **Let agents ask the language server**.
 
 Report security issues privately as described in [SECURITY.md](SECURITY.md).

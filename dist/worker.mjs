@@ -6460,6 +6460,17 @@ var M10 = messages({
   barTrustTip: {
     en: 'A project is not trusted yet, so its server runs in lightweight mode (no build import, fewer answers). To trust it, run "Java: Trust Current Workspace" from the command palette.',
     zh: "\u6709\u5C08\u6848\u9084\u6C92\u88AB\u4FE1\u4EFB\uFF0C\u6240\u4EE5\u5B83\u7684\u4F3A\u670D\u5668\u7528\u8F15\u91CF\u6A21\u5F0F\uFF08\u4E0D\u532F\u5165\u5EFA\u7F6E\uFF0C\u80FD\u56DE\u7B54\u7684\u6BD4\u8F03\u5C11\uFF09\u3002\u8981\u4FE1\u4EFB\uFF0C\u5F9E\u547D\u4EE4\u9762\u677F\u57F7\u884C\u300CJava: Trust Current Workspace\u300D\u3002"
+  },
+  notifyTitle: { en: "Java", zh: "Java" },
+  runtimeTitle: { en: "Java language servers", zh: "Java \u8A9E\u8A00\u4F3A\u670D\u5668" },
+  runtimeMore: {
+    en: "Full details (JDK, Lombok, frameworks, CI): click the status bar of a Java tab \u2192 Java: Show Runtime Info",
+    zh: "\u5B8C\u6574\u8CC7\u8A0A\uFF08JDK\u3001Lombok\u3001\u6846\u67B6\u3001CI\uFF09\uFF1A\u9EDE Java \u5206\u9801\u7684\u72C0\u614B\u5217 \u2192 Java\uFF1A\u986F\u793A\u57F7\u884C\u74B0\u5883\u8CC7\u8A0A"
+  },
+  runtimeUntrusted: { en: " (not trusted)", zh: "\uFF08\u672A\u4FE1\u4EFB\uFF09" },
+  clipboardFailedShort: {
+    en: "Could not write to the clipboard: in a Java tab, run Copy Agent Instructions from its Command Palette",
+    zh: "\u7121\u6CD5\u5BEB\u5165\u526A\u8CBC\u7C3F\uFF1A\u8ACB\u5728 Java \u5206\u9801\u7684\u547D\u4EE4\u9762\u677F\u57F7\u884C\u300C\u8907\u88FD\u7D66 agent \u7684\u8AAA\u660E\u300D"
   }
 });
 var MAX_HUBS = 3;
@@ -6680,6 +6691,13 @@ function activate(orca) {
       hub.startForAgents(agentCapabilities());
     }
     return readyFor(hub);
+  }
+  async function tell(title, body) {
+    try {
+      await orca.host.call("notifications.show", { title, body });
+    } catch {
+    }
+    return body;
   }
   let statusBarTimer = null;
   function scheduleStatusBar() {
@@ -7174,9 +7192,11 @@ function activate(orca) {
   const agentCommand = () => process.platform === "win32" ? `node "${agentScript().split(path23.sep).join("/")}"` : path23.join(agentDir(stateRoot()), "orca-java");
   orca.panels.handle("agentQueryInfo", () => ({ enabled: !!stopAgentQueries, command: agentCommand(), script: agentScript(), usage: USAGE }));
   orca.commands.register("copyAgentInstructions", async () => {
-    if (!stopAgentQueries) return t(M10.agentQueriesOff);
+    if (!stopAgentQueries) return tell(t(M10.notifyTitle), t(M10.agentQueriesOff));
     const text = agentInstructionsText(agentCommand(), USAGE);
-    return await writeClipboard(text) ? t(M10.instructionsCopied) : `${t(M10.clipboardFailed)}
+    if (await writeClipboard(text)) return tell(t(M10.notifyTitle), t(M10.instructionsCopied));
+    await tell(t(M10.notifyTitle), t(M10.clipboardFailedShort));
+    return `${t(M10.clipboardFailed)}
 
 ${text}`;
   });
@@ -7277,8 +7297,9 @@ ${text}`;
   ]) {
     orca.commands.register(id, async () => {
       const workspace = await focusedWorkspace();
-      if (!workspace) return t(M10.noWorkspace);
+      if (!workspace) return tell(t(M10.notifyTitle), t(M10.noWorkspace));
       setTrust(workspace.path, value);
+      await tell(t(M10.notifyTitle), t(value ? M10.trusted : M10.untrusted, path23.basename(workspace.path) || workspace.path));
       return t(value ? M10.trusted : M10.untrusted, workspace.path);
     });
   }
@@ -7313,21 +7334,21 @@ ${text}`;
     if (!where) throw new Error(t(M10.jdkNoPlatform, `${process.platform}-${process.arch}`));
     if (jdkDownloads.has(feature)) return { started: false };
     jdkDownloads.add(feature);
-    const tell = (text, error = false) => {
+    const tell2 = (text, error = false) => {
       for (const hub of hubs.values()) hub.notice(text, error);
     };
     void (async () => {
       try {
-        tell(t(M10.jdkLooking, feature));
+        tell2(t(M10.jdkLooking, feature));
         const component = componentFromAdoptium(await fetchJson(adoptiumUrl(feature, where)), feature);
         log(`[worker] downloading ${component.title.en} from ${component.download.url}`);
-        const home = await ensure(component, (text) => tell(text));
+        const home = await ensure(component, (text) => tell2(text));
         log(`[worker] installed ${home}`);
         await reloadRuntime();
-        tell(t(M10.jdkInstalled, t(component.title)));
+        tell2(t(M10.jdkInstalled, t(component.title)));
       } catch (error) {
         log(`[worker] JDK ${feature} download: ${error.message}`);
-        tell(t(M10.jdkFailed, feature, error.message), true);
+        tell2(t(M10.jdkFailed, feature, error.message), true);
       } finally {
         jdkDownloads.delete(feature);
       }
@@ -7386,11 +7407,14 @@ ${text}`;
     const running = [...hubs.values()];
     base = null;
     await Promise.all(running.map((hub) => restartHub(hub, false)));
-    return running.length ? t(M10.restarted, running.length) : t(M10.noneRunning);
+    return tell(t(M10.notifyTitle), running.length ? t(M10.restarted, running.length) : t(M10.noneRunning));
   });
-  orca.commands.register("runtimeInfo", () => {
-    const running = [...hubs.values()];
-    return running.length ? running.map((hub) => hub.info().join("\n")).join("\n\n") : t(M10.noneRunningHint);
+  orca.commands.register("runtimeInfo", async () => {
+    const running = [...hubs.values()].filter((hub) => hub.alive);
+    if (!running.length) return tell(t(M10.runtimeTitle), t(M10.noneRunningHint));
+    const summary = running.map((hub) => `${path23.basename(hub.root) || hub.root}: ${hub.statusText}${hub.untrusted ? t(M10.runtimeUntrusted) : ""}`);
+    await tell(t(M10.runtimeTitle), [...summary, t(M10.runtimeMore)].join("\n"));
+    return running.map((hub) => hub.info().join("\n")).join("\n\n");
   });
   orca.panels.handle("debug", (input) => {
     let count = 0;

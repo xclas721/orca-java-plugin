@@ -285,6 +285,8 @@ References／Implementations Code Lens 點了會開 peek。
 
 Orca 的指令面板另外有 **Java: Restart Language Servers**（全部專案）、**Java: Show Runtime Info**（也是點狀態列「Java」的動作），
 **Java: Copy Agent Instructions**（給一般終端機的 agent 的用法），以及 **Java: Trust Current Workspace**／**Java: Stop Trusting Current Workspace**。
+Orca 不顯示命令的回傳值，所以這些命令的結果也用通知顯示（`notifications:show` 權限；Orca 會在標題前加上 plugin id，
+也會轉送到配對的手機）。Show Runtime Info 的通知每個專案一行，只寫資料夾名稱和狀態；完整資訊在 Java 分頁的狀態列選單。
 
 ## 建置與開發
 
