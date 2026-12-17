@@ -465,6 +465,8 @@ try {
       check(trustedText.includes(realpathSync.native(agentOnly)), 'agents only: "Java: Trust Current Workspace" trusts the focused workspace', trustedText)
       const callers = await ask('callers', 'src/main/java/demo/Greeter.java:7:greet')
       check(/App\.java:10:/.test(callers) && /GreeterTest\.java/.test(callers) && !/lightweight/.test(callers), 'agents only: trusted, the restarted server imports the build (callers in App and the test)', brief(callers, 4))
+      const lombokOutline = await ask('outline', 'src/main/java/demo/model/Person.java')
+      check(/getName\(\)/.test(lombokOutline) && /setAge\(int\)/.test(lombokOutline), 'agents only: the outline of a file no tab has open lists what Lombok generates', brief(lombokOutline, 8))
       await sleep(600)
       const listed = String(await commands.get('runtimeInfo')())
       check(listed.includes(realpathSync.native(agentOnly)) && statusBar?.tone === 'neutral' && /給 agent 用|for agents/.test(statusBar?.tooltip ?? ''), 'agents only: runtime info and the status bar list the server, marked as for agents', JSON.stringify(statusBar))

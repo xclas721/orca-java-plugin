@@ -1,6 +1,6 @@
 // src/worker/main.ts
-import { readFile as readFile3, realpath as realpath4, rm as rm4, stat as stat2 } from "node:fs/promises";
-import path22 from "node:path";
+import { readFile as readFile4, realpath as realpath4, rm as rm5, stat as stat3 } from "node:fs/promises";
+import path23 from "node:path";
 import { fileURLToPath as fileURLToPath5, pathToFileURL as pathToFileURL4 } from "node:url";
 
 // src/agentText.ts
@@ -19,9 +19,9 @@ function problemsText(files, options = {}) {
   all.sort((a, b) => ORDER[a.problem.severity] - ORDER[b.problem.severity] || a.path.localeCompare(b.path) || a.problem.line - b.problem.line || a.problem.column - b.problem.column);
   const shown = all.slice(0, max);
   const lines2 = [`Java problems in ${options.scope ?? "these files"} (${counts(all.map((a) => a.problem))}):`];
-  for (const { path: path23, problem } of shown) {
+  for (const { path: path24, problem } of shown) {
     const code = problem.code ? ` [${problem.code}]` : "";
-    lines2.push(`${path23}:${problem.line}:${problem.column}: ${problem.severity}: ${problem.message.split("\n")[0]}${code}`);
+    lines2.push(`${path24}:${problem.line}:${problem.column}: ${problem.severity}: ${problem.message.split("\n")[0]}${code}`);
     if (problem.text?.trim()) lines2.push(`    ${problem.text.trim()}`);
   }
   if (all.length > shown.length) lines2.push(`\u2026 and ${all.length - shown.length} more`);
@@ -1090,9 +1090,9 @@ function buildRuntimes(configured, detected, preferred) {
 }
 
 // src/worker/hub.ts
-import { existsSync as existsSync10, statSync as statSync2, watch } from "node:fs";
-import { mkdir as mkdir3, readdir as readdir3, readFile as readFile2, rm as rm2, writeFile as writeFile3 } from "node:fs/promises";
-import path11 from "node:path";
+import { existsSync as existsSync11, statSync as statSync2, watch } from "node:fs";
+import { mkdir as mkdir4, readdir as readdir4, readFile as readFile3, rm as rm3, writeFile as writeFile4 } from "node:fs/promises";
+import path12 from "node:path";
 import { fileURLToPath as fileURLToPath2, pathToFileURL as pathToFileURL2 } from "node:url";
 
 // src/worker/edits.ts
@@ -2197,8 +2197,11 @@ function forProject(base, root, trusted = true) {
 }
 var hash = (text) => createHash2("sha256").update(text).digest("hex");
 function dataDir(runtime, root) {
+  return dataDirFor(runtime.dataRoot, root, runtime.lightweight);
+}
+function dataDirFor(dataRoot, root, lightweight) {
   const id = hash(root.toLowerCase()).slice(0, 16);
-  return path9.join(runtime.dataRoot, `${path9.basename(root).replace(/[^\w.-]/g, "_")}-${id}${runtime.lightweight ? "-ss" : ""}`);
+  return path9.join(dataRoot, `${path9.basename(root).replace(/[^\w.-]/g, "_")}-${id}${lightweight ? "-ss" : ""}`);
 }
 function serverArgs(runtime, root) {
   return [
@@ -2807,6 +2810,55 @@ async function startAgentQueries(dir, host, log) {
   return () => server.close();
 }
 
+// src/worker/dataDirs.ts
+import { existsSync as existsSync10 } from "node:fs";
+import { mkdir as mkdir3, readdir as readdir3, readFile as readFile2, rm as rm2, stat as stat2, writeFile as writeFile3 } from "node:fs/promises";
+import path11 from "node:path";
+var MARKER2 = "orca-java.json";
+var UNUSED_DAYS = 30;
+var DAY_MS = 24 * 60 * 60 * 1e3;
+async function markUsed(dir, root, now = Date.now()) {
+  await mkdir3(dir, { recursive: true });
+  await writeFile3(path11.join(dir, MARKER2), JSON.stringify({ root, lastUsed: now }));
+}
+async function touchUsed(dir, root, now = Date.now()) {
+  if (existsSync10(path11.join(dir, MARKER2))) await writeFile3(path11.join(dir, MARKER2), JSON.stringify({ root, lastUsed: now }));
+}
+async function lastWritten(dir) {
+  let newest2 = 0;
+  for (const p of [dir, path11.join(dir, ".metadata"), path11.join(dir, ".metadata", ".log")]) {
+    newest2 = Math.max(newest2, (await stat2(p).catch(() => null))?.mtimeMs ?? 0);
+  }
+  return newest2;
+}
+async function pruneDataDirs(dataRoot, inUse, log, now = Date.now()) {
+  const entries = await readdir3(dataRoot, { withFileTypes: true }).catch(() => []);
+  const deleted = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const dir = path11.join(dataRoot, entry.name);
+    if (inUse(dir)) continue;
+    let root = null;
+    let lastUsed = null;
+    try {
+      const marker = JSON.parse(await readFile2(path11.join(dir, MARKER2), "utf8"));
+      if (typeof marker.root === "string") root = marker.root;
+      if (typeof marker.lastUsed === "number") lastUsed = marker.lastUsed;
+    } catch {
+    }
+    const gone = root !== null && !existsSync10(root);
+    const stale = now - (lastUsed ?? await lastWritten(dir)) > UNUSED_DAYS * DAY_MS;
+    if (!gone && !stale || inUse(dir)) continue;
+    try {
+      await rm2(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+      deleted.push(dir);
+    } catch (error) {
+      log(`[worker] could not delete the unused JDT LS workspace ${dir}: ${error?.message ?? error}`);
+    }
+  }
+  return deleted;
+}
+
 // src/worker/hub.ts
 var LIGHTWEIGHT_ANSWERS = "it answers definition, hover and outline only, with no compile errors, references, callers, implementations, type hierarchy or symbol search.";
 var M5 = messages({
@@ -3071,7 +3123,7 @@ var Hub = class {
   /** Every file's current problems (errors, warnings, infos), files with errors first. */
   /** The text of a file as the server has it: an open tab's, else what is on disk. */
   async currentText(file) {
-    return this.docs.get(uriKey(pathToFileURL2(file).href))?.text ?? await readFile2(file, "utf8").catch(() => null);
+    return this.docs.get(uriKey(pathToFileURL2(file).href))?.text ?? await readFile3(file, "utf8").catch(() => null);
   }
   problems(limit = 2e3) {
     const files = [];
@@ -3318,9 +3370,11 @@ var Hub = class {
     const args = serverArgs(runtime, this.root);
     if (runtime.lightweight) {
       const dir = dataDir(runtime, this.root);
-      await rm2(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((error) => this.log(`[hub] could not clear ${dir}: ${error}`));
+      await rm3(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((error) => this.log(`[hub] could not clear ${dir}: ${error}`));
       if (this.closed) return;
     }
+    await markUsed(dataDir(runtime, this.root), this.root).catch((error) => this.log(`[hub] could not mark ${this.root}'s workspace as used: ${error}`));
+    if (this.closed) return;
     this.log(`[hub] starting JDT LS for ${this.root}: ${describeRuntime(runtime, this.root).slice(1, 4).join(" | ")}`);
     this.setStatus({ text: t(M5.starting), state: "starting" });
     const proc = new JdtlsProcess(runtime.java, args, this.root, this.log);
@@ -3363,7 +3417,7 @@ var Hub = class {
         clientInfo: { name: "Orca Java (JDT LS)" },
         rootUri: this.rootUri,
         rootPath: this.root,
-        workspaceFolders: [{ uri: this.rootUri, name: path11.basename(this.root) }],
+        workspaceFolders: [{ uri: this.rootUri, name: path12.basename(this.root) }],
         capabilities,
         initializationOptions: {
           bundles: runtime.bundles,
@@ -3417,11 +3471,11 @@ var Hub = class {
     const files = [];
     const walk2 = async (dir) => {
       if (files.length >= PRIME_MAX_FILES) return;
-      const entries = await readdir3(dir, { withFileTypes: true }).catch(() => []);
+      const entries = await readdir4(dir, { withFileTypes: true }).catch(() => []);
       for (const entry of entries) {
         if (entry.isDirectory()) {
-          if (!IGNORED_DIRS.has(entry.name) && !entry.name.startsWith(".")) await walk2(path11.join(dir, entry.name));
-        } else if (entry.name.endsWith(".java") && files.length < PRIME_MAX_FILES) files.push(path11.join(dir, entry.name));
+          if (!IGNORED_DIRS.has(entry.name) && !entry.name.startsWith(".")) await walk2(path12.join(dir, entry.name));
+        } else if (entry.name.endsWith(".java") && files.length < PRIME_MAX_FILES) files.push(path12.join(dir, entry.name));
       }
     };
     await walk2(this.root);
@@ -3446,8 +3500,8 @@ var Hub = class {
           return;
         }
         if (!filename || !watchedPath(filename)) return;
-        const file = path11.join(this.root, filename);
-        const type = !existsSync10(file) ? 3 : event === "rename" ? 1 : 2;
+        const file = path12.join(this.root, filename);
+        const type = !existsSync11(file) ? 3 : event === "rename" ? 1 : 2;
         const uri = pathToFileURL2(file).href;
         const previous = this.fileChanges.get(uri);
         this.fileChanges.set(uri, previous === 1 && type === 2 ? 1 : type);
@@ -3464,7 +3518,7 @@ var Hub = class {
     const changes = [...this.fileChanges].map(([uri, type]) => ({ uri, type }));
     this.fileChanges.clear();
     this.filesFlushedAt = Date.now();
-    this.trace(`-> didChangeWatchedFiles ${changes.length}: ${changes.slice(0, 3).map((c) => c.type + " " + path11.basename(c.uri)).join(", ")}`);
+    this.trace(`-> didChangeWatchedFiles ${changes.length}: ${changes.slice(0, 3).map((c) => c.type + " " + path12.basename(c.uri)).join(", ")}`);
     this.proc?.send({ jsonrpc: "2.0", method: "workspace/didChangeWatchedFiles", params: { changes } });
     if (changes.some((c) => /\.java$/i.test(c.uri))) this.onSourcesChanged();
     const uris = changes.map((c) => monacoForm(c.uri));
@@ -3562,8 +3616,8 @@ var Hub = class {
     const keep = [];
     const reopen = [];
     const fileOf = (uri) => fileURLToPath2(this.canonical.get(uriKey(uri)) ?? uri);
-    const exists = (key2, file) => disk.has(key2) ? disk.get(key2).text !== null : existsSync10(file);
-    const load = async (key2, file) => disk.has(key2) ? disk.get(key2).text : this.docs.get(key2)?.text ?? await readFile2(file, "utf8").catch(() => null);
+    const exists = (key2, file) => disk.has(key2) ? disk.get(key2).text !== null : existsSync11(file);
+    const load = async (key2, file) => disk.has(key2) ? disk.get(key2).text : this.docs.get(key2)?.text ?? await readFile3(file, "utf8").catch(() => null);
     for (const op of ops) {
       if (op.kind === "edit") {
         const key2 = uriKey(op.uri);
@@ -3604,16 +3658,16 @@ var Hub = class {
         const key2 = uriKey(op.uri);
         const file = fileOf(op.uri);
         if (!exists(key2, file) && op.ignoreIfNotExists) continue;
-        const directory = existsSync10(file) && statSync2(file).isDirectory();
+        const directory = existsSync11(file) && statSync2(file).isDirectory();
         disk.set(key2, { file, text: null, recursive: directory && op.recursive });
       }
     }
     for (const { file, text, recursive } of disk.values()) {
       if (text === null) {
-        await rm2(file, { force: true, recursive: !!recursive });
+        await rm3(file, { force: true, recursive: !!recursive });
       } else {
-        await mkdir3(path11.dirname(file), { recursive: true });
-        await writeFile3(file, text, "utf8");
+        await mkdir4(path12.dirname(file), { recursive: true });
+        await writeFile4(file, text, "utf8");
       }
     }
     for (const [key2, edits] of inTabs) {
@@ -3621,7 +3675,7 @@ var Hub = class {
       if (owner) this.enqueue(owner, { jsonrpc: "2.0", method: APPLY_EDITS, params: { uri: monacoForm(this.canonical.get(key2) ?? key2), edits } });
     }
     for (const file of reopen) this.onOpenFile(file);
-    const written = [...disk.values()].map((d) => path11.basename(d.file) + (d.text === null ? " (deleted)" : ""));
+    const written = [...disk.values()].map((d) => path12.basename(d.file) + (d.text === null ? " (deleted)" : ""));
     this.log(`[hub] workspace edit: ${keep.length} edit(s) in the asking tab, ${inTabs.size} open file(s), on disk: ${written.join(", ") || "none"}`);
     return { applied: true, keep: asker && renamed.has(asker.primary) ? [] : keep };
   }
@@ -3747,13 +3801,14 @@ var Hub = class {
   async query(method, params, timeoutMs = 2e4) {
     const result = await this.request(method, params, timeoutMs);
     this.rewriteUris(result, (uri) => this.clientUri(uri), true);
-    if (method === "textDocument/documentSymbol") this.withLombok(params?.textDocument?.uri, result);
+    if (method === "textDocument/documentSymbol") await this.withLombok(params?.textDocument?.uri, result);
     return result;
   }
-  /** Adds the members Lombok generates to an open file's outline (src/worker/lombokOutline.ts). */
-  withLombok(uri, symbols) {
-    const text = typeof uri === "string" ? this.docs.get(uriKey(uri))?.text : void 0;
-    if (!text || !Array.isArray(symbols) || !symbols.length || !("selectionRange" in symbols[0])) return;
+  /** Adds the members Lombok generates to a file's outline: an open tab's text, else the file on disk (src/worker/lombokOutline.ts). */
+  async withLombok(uri, symbols) {
+    if (typeof uri !== "string" || !Array.isArray(symbols) || !symbols.length || !("selectionRange" in symbols[0])) return;
+    const text = this.docs.get(uriKey(uri))?.text ?? (uri.startsWith("file:") ? await Promise.resolve().then(() => readFile3(fileURLToPath2(uri), "utf8")).catch(() => null) : null);
+    if (!text) return;
     try {
       addLombokMembers(symbols, text);
     } catch (error) {
@@ -3917,7 +3972,7 @@ import { createHash as createHash3 } from "node:crypto";
 
 // src/worker/projectTree.ts
 import { readdirSync as readdirSync5 } from "node:fs";
-import path12 from "node:path";
+import path13 from "node:path";
 var javaLevel = (version) => {
   const m = /^(?:1\.)?(\d+)/.exec(version ?? "");
   return m ? Number(m[1]) : void 0;
@@ -3953,7 +4008,7 @@ function packagesIn(folder, budget) {
       packages.push({ name: name || "(default package)", files: kept });
     }
     for (const e of entries.filter((e2) => e2.isDirectory() && !e2.name.startsWith(".")).sort((a, b) => a.name.localeCompare(b.name))) {
-      walk2(path12.join(dir, e.name), name ? `${name}.${e.name}` : e.name, depth + 1);
+      walk2(path13.join(dir, e.name), name ? `${name}.${e.name}` : e.name, depth + 1);
     }
   };
   walk2(folder, "", 0);
@@ -4004,8 +4059,8 @@ function whyGoals(tool, library) {
 }
 
 // src/worker/buildTool.ts
-import { existsSync as existsSync11, readFileSync as readFileSync4 } from "node:fs";
-import path13 from "node:path";
+import { existsSync as existsSync12, readFileSync as readFileSync4 } from "node:fs";
+import path14 from "node:path";
 var M6 = messages({
   mvnCleanInstall: { en: "Clean, build and install to the local repository", zh: "\u6E05\u9664\u5F8C\u5EFA\u7F6E\u4E26\u5B89\u88DD\u5230\u672C\u6A5F\u5132\u5B58\u5EAB" },
   mvnCleanPackage: { en: "Clean and package", zh: "\u6E05\u9664\u5F8C\u6253\u5305" },
@@ -4037,27 +4092,27 @@ function readText(file) {
 function wrapperDir(dir, names, stop) {
   let current2 = dir;
   for (let i = 0; i < 8; i++) {
-    if (names.some((name) => existsSync11(path13.join(current2, name)))) return current2;
-    const parent = path13.dirname(current2);
-    if (parent === current2 || path13.relative(stop, parent).startsWith("..")) return null;
+    if (names.some((name) => existsSync12(path14.join(current2, name)))) return current2;
+    const parent = path14.dirname(current2);
+    if (parent === current2 || path14.relative(stop, parent).startsWith("..")) return null;
     current2 = parent;
   }
   return null;
 }
 var SAFE_MODULE = /^[\w.:/-]{1,200}$/;
 function mavenModules(root, depth = 3) {
-  const pom = readText(path13.join(root, "pom.xml")).replace(/<!--[\s\S]*?-->/g, "");
+  const pom = readText(path14.join(root, "pom.xml")).replace(/<!--[\s\S]*?-->/g, "");
   const found = [];
   for (const m of pom.matchAll(/<module>\s*([^<]+?)\s*<\/module>/g)) {
     const module = m[1].split("\\").join("/").replace(/\/pom\.xml$/, "").replace(/\/$/, "");
     if (!module || found.includes(module) || !SAFE_MODULE.test(module)) continue;
     found.push(module);
-    if (depth > 1) for (const inner of mavenModules(path13.join(root, module), depth - 1)) found.push(`${module}/${inner}`);
+    if (depth > 1) for (const inner of mavenModules(path14.join(root, module), depth - 1)) found.push(`${module}/${inner}`);
   }
   return [...new Set(found)];
 }
 function gradleModules(root) {
-  const settings = (readText(path13.join(root, "settings.gradle")) + "\n" + readText(path13.join(root, "settings.gradle.kts"))).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  const settings = (readText(path14.join(root, "settings.gradle")) + "\n" + readText(path14.join(root, "settings.gradle.kts"))).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
   const found = [];
   for (const m of settings.matchAll(/\binclude\s*\(?([^\n)]*)/g)) {
     for (const q of m[1].matchAll(/["']([^"']+)["']/g)) {
@@ -4073,8 +4128,8 @@ function moduleGoals(tool, goals, module) {
   return words.map((w) => w.startsWith("-") || w.startsWith(":") ? w : `${module}:${w}`).join(" ");
 }
 function detectBuild(root) {
-  if (existsSync11(path13.join(root, "pom.xml"))) {
-    const pom = readText(path13.join(root, "pom.xml"));
+  if (existsSync12(path14.join(root, "pom.xml"))) {
+    const pom = readText(path14.join(root, "pom.xml"));
     const goals = [
       { goals: "clean install", description: t(M6.mvnCleanInstall) },
       { goals: "clean package", description: t(M6.mvnCleanPackage) },
@@ -4088,10 +4143,10 @@ function detectBuild(root) {
     ];
     if (pom.includes("spring-boot-maven-plugin")) goals.unshift({ goals: "spring-boot:run", description: t(M6.springBootRun) });
     if (pom.includes("quarkus-maven-plugin")) goals.unshift({ goals: "quarkus:dev", description: t(M6.quarkusDev) });
-    return { tool: "maven", wrapper: wrapperDir(root, ["mvnw", "mvnw.cmd"], path13.parse(root).root) !== null, dir: root, goals, modules: mavenModules(root) };
+    return { tool: "maven", wrapper: wrapperDir(root, ["mvnw", "mvnw.cmd"], path14.parse(root).root) !== null, dir: root, goals, modules: mavenModules(root) };
   }
-  if (GRADLE_FILES.some((name) => existsSync11(path13.join(root, name)))) {
-    const script = readText(path13.join(root, "build.gradle")) + readText(path13.join(root, "build.gradle.kts"));
+  if (GRADLE_FILES.some((name) => existsSync12(path14.join(root, name)))) {
+    const script = readText(path14.join(root, "build.gradle")) + readText(path14.join(root, "build.gradle.kts"));
     const goals = [
       { goals: "build", description: t(M6.gradleBuild) },
       { goals: "clean build", description: t(M6.gradleCleanBuild) },
@@ -4104,7 +4159,7 @@ function detectBuild(root) {
     ];
     if (script.includes("org.springframework.boot")) goals.unshift({ goals: "bootRun", description: t(M6.springBootRun) });
     if (/\bapplication\b/.test(script)) goals.unshift({ goals: "run", description: t(M6.gradleRun) });
-    return { tool: "gradle", wrapper: wrapperDir(root, ["gradlew", "gradlew.bat"], path13.parse(root).root) !== null, dir: root, goals, modules: gradleModules(root) };
+    return { tool: "gradle", wrapper: wrapperDir(root, ["gradlew", "gradlew.bat"], path14.parse(root).root) !== null, dir: root, goals, modules: gradleModules(root) };
   }
   return null;
 }
@@ -4115,7 +4170,7 @@ function quote(text) {
 }
 function buildCommand(info, goals, cwd, platform = process.platform) {
   const win = platform === "win32";
-  const p = win ? path13.win32 : path13.posix;
+  const p = win ? path14.win32 : path14.posix;
   const wrapperNames = info.tool === "maven" ? win ? ["mvnw.cmd"] : ["mvnw"] : win ? ["gradlew.bat"] : ["gradlew"];
   const holder = wrapperDir(info.dir, wrapperNames, cwd);
   let program = info.tool === "maven" ? "mvn" : "gradle";
@@ -4136,13 +4191,13 @@ function validGoals(goals) {
 }
 
 // src/worker/main.ts
-import { existsSync as existsSync16, mkdirSync as mkdirSync6, readFileSync as readFileSync12, realpathSync as realpathSync3, rmSync as rmSync2, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync17, mkdirSync as mkdirSync6, readFileSync as readFileSync12, realpathSync as realpathSync3, rmSync as rmSync2, writeFileSync as writeFileSync5 } from "node:fs";
 
 // src/worker/runner.ts
-import { existsSync as existsSync12, mkdirSync as mkdirSync3, mkdtempSync, readFileSync as readFileSync5, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { existsSync as existsSync13, mkdirSync as mkdirSync3, mkdtempSync, readFileSync as readFileSync5, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
 import os6 from "node:os";
 import net2 from "node:net";
-import path14 from "node:path";
+import path15 from "node:path";
 import { fileURLToPath as fileURLToPath3, pathToFileURL as pathToFileURL3 } from "node:url";
 
 // src/worker/dap.ts
@@ -4552,7 +4607,7 @@ var Runner = class {
           filePath = fileURLToPath3(f.uriString);
         } catch {
         }
-        if (!isTestSource(path14.relative(this.host.root, filePath))) {
+        if (!isTestSource(path15.relative(this.host.root, filePath))) {
           covered += file.covered.length + file.partial.length;
           total += file.covered.length + file.partial.length + file.missed.length;
         }
@@ -4644,7 +4699,7 @@ ${t(M9.coverageFailed, error.message)}
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       try {
-        mkdirSync3(path14.dirname(this.host.stateFile), { recursive: true });
+        mkdirSync3(path15.dirname(this.host.stateFile), { recursive: true });
         const breakpoints = Object.fromEntries([...this.breakpoints.values()].map((b) => [b.uri, b.list.map(own)]));
         writeFileSync2(this.host.stateFile, JSON.stringify({ breakpoints, exceptionBreakpoints: this.exceptionBreakpoints, runArgs: Object.fromEntries(this.runArgs) }));
       } catch (error) {
@@ -4666,7 +4721,7 @@ ${t(M9.coverageFailed, error.message)}
       }
       try {
         const body = await dap.request("setBreakpoints", {
-          source: { name: path14.basename(file), path: file },
+          source: { name: path15.basename(file), path: file },
           breakpoints: entry.list.map(own),
           sourceModified: false
         });
@@ -4858,7 +4913,7 @@ ${t(M9.coverageFailed, error.message)}
           this.testsVersion++;
           this.publish();
         };
-        const coverageDir = coverage ? mkdtempSync(path14.join(os6.tmpdir(), "orca-java-coverage-")) : null;
+        const coverageDir = coverage ? mkdtempSync(path15.join(os6.tmpdir(), "orca-java-coverage-")) : null;
         if (coverageDir) results.onEnd = () => void this.readCoverage(session, first.projectName, coverageDir, baseTitle);
         const server = net2.createServer();
         session.server = server;
@@ -4909,7 +4964,7 @@ ${t(M9.coverageFailed, error.message)}
           classPaths,
           cwd: body.workingDirectory || this.host.root,
           args: joinArgs(args),
-          vmArgs: joinArgs([...body.vmArguments ?? [], ...coverageDir ? [`-javaagent:${this.host.jacocoAgent}=destfile=${path14.join(coverageDir, "jacoco.exec")}`] : []])
+          vmArgs: joinArgs([...body.vmArguments ?? [], ...coverageDir ? [`-javaagent:${this.host.jacocoAgent}=destfile=${path15.join(coverageDir, "jacoco.exec")}`] : []])
         });
         return { ok: true };
       } catch (error) {
@@ -5011,11 +5066,11 @@ ${message.attributes?.trace ?? message.attributes?.message ?? ""}
       javaExec = await this.host.exec("vscode.java.resolveJavaExecutable", [config.mainClass, config.projectName]) || void 0;
     } catch {
     }
-    const length = config.classPaths.join(path14.delimiter).length + config.modulePaths.join(path14.delimiter).length + config.args.length + config.vmArgs.length;
+    const length = config.classPaths.join(path15.delimiter).length + config.modulePaths.join(path15.delimiter).length + config.args.length + config.vmArgs.length;
     const limit = process.platform === "win32" ? 3e4 : 2e5;
     let shortenCommandLine = config.shortenCommandLine && config.shortenCommandLine !== "auto" ? config.shortenCommandLine : "none";
     if ((!config.shortenCommandLine || config.shortenCommandLine === "auto") && length > limit) {
-      const major = javaExec ? readJdk(path14.dirname(path14.dirname(javaExec)))?.major : void 0;
+      const major = javaExec ? readJdk(path15.dirname(path15.dirname(javaExec)))?.major : void 0;
       shortenCommandLine = major !== void 0 && major < 9 ? "jarmanifest" : "argfile";
     }
     const dap = await this.connect(session);
@@ -5029,7 +5084,7 @@ ${message.attributes?.trace ?? message.attributes?.message ?? ""}
         ...config.vmArgs ? [t(M9.withVmArgs, config.vmArgs)] : [],
         // Names only: values are often secrets.
         ...env.length ? [t(M9.withEnv, env.join(", "))] : [],
-        ...path14.resolve(config.cwd) !== path14.resolve(this.host.root) ? [t(M9.withCwd, config.cwd)] : []
+        ...path15.resolve(config.cwd) !== path15.resolve(this.host.root) ? [t(M9.withCwd, config.cwd)] : []
       ].join("\n") + "\n",
       "console"
     );
@@ -5115,7 +5170,7 @@ ${message.attributes?.trace ?? message.attributes?.message ?? ""}
     const source = frame.source?.path ?? "";
     let uri = null;
     if (/^jdt:/.test(source)) uri = this.host.tabUri(source);
-    else if (source && path14.isAbsolute(source) && existsSync12(source)) uri = this.host.tabUri(pathToFileURL3(source).href);
+    else if (source && path15.isAbsolute(source) && existsSync13(source)) uri = this.host.tabUri(pathToFileURL3(source).href);
     return { id: frame.id, name: String(frame.name ?? ""), uri, line: Number(frame.line ?? 0), column: Number(frame.column ?? 1), file: frame.source?.name ?? "" };
   }
   async frames(session, threadId) {
@@ -5360,7 +5415,7 @@ async function writeClipboard(text, platform = process.platform) {
 
 // src/worker/agentWatch.ts
 import { readFileSync as readFileSync6 } from "node:fs";
-import path15 from "node:path";
+import path16 from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 var EDIT_TOOLS = /* @__PURE__ */ new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
 var WAIT_IN_HOOK_MS = 1500;
@@ -5436,9 +5491,9 @@ function createAgentWatch(host) {
     const files = editedJavaFiles(event.tool, event.input);
     if (files.length) session.editStartedAt = Date.now();
     for (const file of files) {
-      const hub = hubOf(path15.resolve(file));
+      const hub = hubOf(path16.resolve(file));
       if (!hub) {
-        host.startFor?.(path15.resolve(file));
+        host.startFor?.(path16.resolve(file));
         continue;
       }
       hub.idleSince = Date.now();
@@ -5448,7 +5503,7 @@ function createAgentWatch(host) {
   function after(event) {
     const session = sessions.get(event.terminalId ?? `${event.agent}:${event.workspaceId ?? ""}`);
     if (!session) return;
-    const hubs2 = new Set(editedJavaFiles(event.tool, event.input).map((file) => hubOf(path15.resolve(file))).filter((hub) => !!hub && session.baselines.has(hub)));
+    const hubs2 = new Set(editedJavaFiles(event.tool, event.input).map((file) => hubOf(path16.resolve(file))).filter((hub) => !!hub && session.baselines.has(hub)));
     if (!hubs2.size) return;
     const version = ++session.version;
     const since = session.editStartedAt || Date.now();
@@ -5460,7 +5515,7 @@ function createAgentWatch(host) {
         found.push(...introduced(baseline, errorsOf(hub.problems(1e5).files)));
         session.baselines.delete(hub);
       }
-      host.log(`[agent] ${event.agent} edited ${[...hubs2].map((h) => path15.basename(h.root)).join(", ")}: ${found.length} new compile error(s) after ${Date.now() - since} ms`);
+      host.log(`[agent] ${event.agent} edited ${[...hubs2].map((h) => path16.basename(h.root)).join(", ")}: ${found.length} new compile error(s) after ${Date.now() - since} ms`);
       if (!found.length) return;
       const sample = fileURLToPath4(found[0].uri);
       const workspace = await host.workspaceOf(sample).catch(() => null);
@@ -5475,7 +5530,7 @@ function createAgentWatch(host) {
         }
         return texts.get(file);
       };
-      session.report = reportText(found, (file) => workspace && inside(workspace, file) ? path15.relative(workspace, file).split(path15.sep).join("/") : file, source);
+      session.report = reportText(found, (file) => workspace && inside(workspace, file) ? path16.relative(workspace, file).split(path16.sep).join("/") : file, source);
     })().finally(() => {
       if (session.check === check) session.check = null;
     });
@@ -5486,7 +5541,7 @@ function createAgentWatch(host) {
 
 // src/worker/viewStates.ts
 import { mkdirSync as mkdirSync4, readFileSync as readFileSync7, writeFileSync as writeFileSync3 } from "node:fs";
-import path16 from "node:path";
+import path17 from "node:path";
 var MAX_FILES2 = 300;
 var WRITE_DELAY_MS = 2e3;
 var ViewStates = class _ViewStates {
@@ -5507,7 +5562,7 @@ var ViewStates = class _ViewStates {
     return this.entries;
   }
   static key(file) {
-    return path16.resolve(file).toLowerCase();
+    return path17.resolve(file).toLowerCase();
   }
   get(file) {
     return this.load().get(_ViewStates.key(file)) ?? null;
@@ -5525,7 +5580,7 @@ var ViewStates = class _ViewStates {
     this.timer = null;
     if (!this.entries) return;
     try {
-      mkdirSync4(path16.dirname(this.file), { recursive: true });
+      mkdirSync4(path17.dirname(this.file), { recursive: true });
       writeFileSync3(this.file, JSON.stringify([...this.entries]));
     } catch {
     }
@@ -5534,9 +5589,9 @@ var ViewStates = class _ViewStates {
 
 // src/worker/changedLines.ts
 import { execFile } from "node:child_process";
-import { mkdtemp, realpath as realpath3, rm as rm3, writeFile as writeFile4 } from "node:fs/promises";
+import { mkdtemp, realpath as realpath3, rm as rm4, writeFile as writeFile5 } from "node:fs/promises";
 import os7 from "node:os";
-import path17 from "node:path";
+import path18 from "node:path";
 function hunkRanges(diff) {
   const out = [];
   for (const m of diff.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
@@ -5559,26 +5614,26 @@ async function changedLines(file, text) {
   let top;
   let old;
   try {
-    top = (await git(["rev-parse", "--show-toplevel"], path17.dirname(file))).trim();
+    top = (await git(["rev-parse", "--show-toplevel"], path18.dirname(file))).trim();
     top = await realpath3(top);
-    const relative = path17.relative(top, await realpath3(file)).split(path17.sep).join("/");
+    const relative = path18.relative(top, await realpath3(file)).split(path18.sep).join("/");
     if (!relative || relative.startsWith("..")) return null;
     old = await git(["show", `HEAD:${relative}`], top);
   } catch {
     return null;
   }
-  const dir = await mkdtemp(path17.join(os7.tmpdir(), "orca-java-diff-"));
+  const dir = await mkdtemp(path18.join(os7.tmpdir(), "orca-java-diff-"));
   try {
-    const before = path17.join(dir, "before.java");
-    const after = path17.join(dir, "after.java");
-    await writeFile4(before, old);
-    await writeFile4(after, text);
+    const before = path18.join(dir, "before.java");
+    const after = path18.join(dir, "after.java");
+    await writeFile5(before, old);
+    await writeFile5(after, text);
     const diff = await git(["diff", "--no-index", "--no-color", "--no-ext-diff", "-U0", "--ignore-cr-at-eol", before, after], dir, [0, 1]);
     return hunkRanges(diff);
   } catch {
     return null;
   } finally {
-    await rm3(dir, { recursive: true, force: true }).catch(() => {
+    await rm4(dir, { recursive: true, force: true }).catch(() => {
     });
   }
 }
@@ -5597,7 +5652,7 @@ async function changedJavaFiles(root, limit = 200) {
     const code = entry.slice(0, 2);
     const relative = entry.slice(3);
     const before = code === "??" || code.includes("A") ? null : await git(["show", `HEAD:${relative}`], top, [0], 5e3).catch(() => null);
-    files.push({ path: path17.join(top, ...relative.split("/")), relative, before, deleted: code.includes("D") });
+    files.push({ path: path18.join(top, ...relative.split("/")), relative, before, deleted: code.includes("D") });
   }
   return { files, truncated: entries.length > limit };
 }
@@ -5803,8 +5858,8 @@ function apiChangesText(files) {
 }
 
 // src/worker/ciConfig.ts
-import { existsSync as existsSync13, readdirSync as readdirSync6, readFileSync as readFileSync8 } from "node:fs";
-import path18 from "node:path";
+import { existsSync as existsSync14, readdirSync as readdirSync6, readFileSync as readFileSync8 } from "node:fs";
+import path19 from "node:path";
 var PROGRAM = /^(?:\.\/|\.\\)?(mvnw(?:\.cmd)?|mvn|gradlew(?:\.bat)?|gradle)(?=\s|$)/;
 function buildCommandsIn(script) {
   const out = [];
@@ -5841,7 +5896,7 @@ function valuesOf(lines2, key2) {
   }
   return out;
 }
-function parseGithubWorkflow(text, readFile4 = () => null) {
+function parseGithubWorkflow(text, readFile5 = () => null) {
   const lines2 = text.split(/\r?\n/);
   const java = /* @__PURE__ */ new Set();
   for (const value of valuesOf(lines2, "java-version")) {
@@ -5850,7 +5905,7 @@ function parseGithubWorkflow(text, readFile4 = () => null) {
     else if (!value.includes("${{")) java.add(value);
   }
   for (const file of valuesOf(lines2, "java-version-file")) {
-    const version = readFile4(file)?.trim().split(/\r?\n/)[0]?.replace(/^java\s+/, "");
+    const version = readFile5(file)?.trim().split(/\r?\n/)[0]?.replace(/^java\s+/, "");
     if (version) java.add(version);
   }
   const commands = [];
@@ -5879,25 +5934,25 @@ function parseGitlabCi(text) {
   return { java: [...java], commands };
 }
 function repositoryRoot(start) {
-  for (let dir = path18.resolve(start), depth = 0; depth < 8; depth++) {
-    if (existsSync13(path18.join(dir, ".git"))) return dir;
-    const up = path18.dirname(dir);
+  for (let dir = path19.resolve(start), depth = 0; depth < 8; depth++) {
+    if (existsSync14(path19.join(dir, ".git"))) return dir;
+    const up = path19.dirname(dir);
     if (up === dir) break;
     dir = up;
   }
-  return path18.resolve(start);
+  return path19.resolve(start);
 }
 function readCiConfigs(projectRoot2) {
   const root = repositoryRoot(projectRoot2);
   const read = (relative) => {
     try {
-      return readFileSync8(path18.join(root, relative), "utf8");
+      return readFileSync8(path19.join(root, relative), "utf8");
     } catch {
       return null;
     }
   };
   const out = [];
-  const workflows = path18.join(root, ".github", "workflows");
+  const workflows = path19.join(root, ".github", "workflows");
   let names = [];
   try {
     names = readdirSync6(workflows).filter((n) => /\.ya?ml$/i.test(n)).sort();
@@ -5924,8 +5979,8 @@ function majorOf(version) {
 }
 
 // src/worker/editorConfig.ts
-import { existsSync as existsSync14, readFileSync as readFileSync9 } from "node:fs";
-import path19 from "node:path";
+import { existsSync as existsSync15, readFileSync as readFileSync9 } from "node:fs";
+import path20 from "node:path";
 function parseEditorConfig(text) {
   let root = false;
   const sections = [];
@@ -6052,24 +6107,24 @@ function globRegex(glob) {
 }
 function editorConfigProps(file, stopAt) {
   const props = {};
-  const top = path19.resolve(stopAt).toLowerCase();
-  for (let dir = path19.dirname(path19.resolve(file)); ; dir = path19.dirname(dir)) {
-    const config = path19.join(dir, ".editorconfig");
-    if (existsSync14(config)) {
+  const top = path20.resolve(stopAt).toLowerCase();
+  for (let dir = path20.dirname(path20.resolve(file)); ; dir = path20.dirname(dir)) {
+    const config = path20.join(dir, ".editorconfig");
+    if (existsSync15(config)) {
       let parsed = null;
       try {
         parsed = parseEditorConfig(readFileSync9(config, "utf8"));
       } catch {
       }
       if (parsed) {
-        const relative = path19.relative(dir, file).split(path19.sep).join("/");
+        const relative = path20.relative(dir, file).split(path20.sep).join("/");
         const here = {};
         for (const section of parsed.sections) if (globRegex(section.glob).test(relative)) Object.assign(here, section.props);
         for (const [key2, value] of Object.entries(here)) if (!(key2 in props)) props[key2] = value;
         if (parsed.root) break;
       }
     }
-    if (dir.toLowerCase() === top || path19.dirname(dir) === dir) break;
+    if (dir.toLowerCase() === top || path20.dirname(dir) === dir) break;
   }
   return props;
 }
@@ -6111,17 +6166,17 @@ function parseIntellijCodeStyle(projectXml, configXml) {
   return { insertSpaces: option("USE_TAB_CHARACTER") !== "true", indentSize, tabSize: size(option("TAB_SIZE"), option("USE_TAB_CHARACTER") === "true" ? indentSize : 4) };
 }
 function intellijIndentation(file, stopAt) {
-  const top = path19.resolve(stopAt).toLowerCase();
-  for (let dir = path19.dirname(path19.resolve(file)); ; dir = path19.dirname(dir)) {
-    const styles = path19.join(dir, ".idea", "codeStyles");
-    if (existsSync14(path19.join(styles, "Project.xml"))) {
+  const top = path20.resolve(stopAt).toLowerCase();
+  for (let dir = path20.dirname(path20.resolve(file)); ; dir = path20.dirname(dir)) {
+    const styles = path20.join(dir, ".idea", "codeStyles");
+    if (existsSync15(path20.join(styles, "Project.xml"))) {
       try {
-        return parseIntellijCodeStyle(readFileSync9(path19.join(styles, "Project.xml"), "utf8"), readFileSync9(path19.join(styles, "codeStyleConfig.xml"), "utf8"));
+        return parseIntellijCodeStyle(readFileSync9(path20.join(styles, "Project.xml"), "utf8"), readFileSync9(path20.join(styles, "codeStyleConfig.xml"), "utf8"));
       } catch {
         return {};
       }
     }
-    if (dir.toLowerCase() === top || path19.dirname(dir) === dir) return {};
+    if (dir.toLowerCase() === top || path20.dirname(dir) === dir) return {};
   }
 }
 function projectIndentation(file, stopAt) {
@@ -6132,7 +6187,7 @@ function projectIndentation(file, stopAt) {
 
 // src/worker/trust.ts
 import { mkdirSync as mkdirSync5, readFileSync as readFileSync10, renameSync, writeFileSync as writeFileSync4 } from "node:fs";
-import path20 from "node:path";
+import path21 from "node:path";
 var TrustStore = class {
   constructor(file) {
     this.file = file;
@@ -6143,7 +6198,7 @@ var TrustStore = class {
     try {
       const parsed = JSON.parse(readFileSync10(this.file, "utf8"));
       if (!Array.isArray(parsed.folders)) return [];
-      return parsed.folders.filter((d) => typeof d?.folder === "string" && path20.isAbsolute(d.folder) && typeof d?.trusted === "boolean");
+      return parsed.folders.filter((d) => typeof d?.folder === "string" && path21.isAbsolute(d.folder) && typeof d?.trusted === "boolean");
     } catch {
       return [];
     }
@@ -6155,8 +6210,8 @@ var TrustStore = class {
   }
   set(folder, trusted) {
     const decisions = this.read().filter((d) => !samePath(d.folder, folder));
-    decisions.push({ folder: path20.resolve(folder), trusted });
-    mkdirSync5(path20.dirname(this.file), { recursive: true });
+    decisions.push({ folder: path21.resolve(folder), trusted });
+    mkdirSync5(path21.dirname(this.file), { recursive: true });
     const temporary = `${this.file}.${process.pid}.tmp`;
     writeFileSync4(temporary, JSON.stringify({ folders: decisions }, null, 2) + "\n", { mode: 384 });
     renameSync(temporary, this.file);
@@ -6164,20 +6219,20 @@ var TrustStore = class {
 };
 
 // src/worker/launchConfig.ts
-import { existsSync as existsSync15, readFileSync as readFileSync11, statSync as statSync3 } from "node:fs";
+import { existsSync as existsSync16, readFileSync as readFileSync11, statSync as statSync3 } from "node:fs";
 import os8 from "node:os";
-import path21 from "node:path";
-var LAUNCH_FILE = path21.join(".vscode", "launch.json");
+import path22 from "node:path";
+var LAUNCH_FILE = path22.join(".vscode", "launch.json");
 var ASK_ARGS = "${command:SpecifyProgramArgs}";
 var IGNORED2 = ["javaExec", "preLaunchTask", "postDebugTask", "console", "classPaths", "modulePaths", "sourcePaths", "vmArgsFile", "internalConsoleOptions"];
 var joined = (value) => typeof value === "string" ? value : Array.isArray(value) ? value.map((v) => /\s/.test(String(v)) && !/^".*"$/.test(String(v)) ? `"${String(v)}"` : String(v)).join(" ") : void 0;
 function launchFolders(root) {
   const folders = [];
-  let dir = path21.resolve(root);
+  let dir = path22.resolve(root);
   for (let i = 0; i < 4; i++) {
     folders.push(dir);
-    if (existsSync15(path21.join(dir, ".git"))) break;
-    const parent = path21.dirname(dir);
+    if (existsSync16(path22.join(dir, ".git"))) break;
+    const parent = path22.dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
@@ -6187,7 +6242,7 @@ function readLaunchConfigs(folders) {
   const configs = [];
   const errors = [];
   for (const folder of folders) {
-    const file = path21.join(folder, LAUNCH_FILE);
+    const file = path22.join(folder, LAUNCH_FILE);
     let text;
     try {
       if (!statSync3(file).isFile()) continue;
@@ -6259,19 +6314,19 @@ function resolveLaunch(config, context = {}) {
         case "workspaceRoot":
           return config.folder;
         case "workspaceFolderBasename":
-          return path21.basename(config.folder);
+          return path22.basename(config.folder);
         case "file":
           return needFile();
         case "fileBasename":
-          return path21.basename(needFile());
+          return path22.basename(needFile());
         case "fileBasenameNoExtension":
-          return path21.basename(needFile()).replace(/\.[^.]*$/, "");
+          return path22.basename(needFile()).replace(/\.[^.]*$/, "");
         case "fileDirname":
-          return path21.dirname(needFile());
+          return path22.dirname(needFile());
         case "userHome":
           return os8.homedir();
         case "pathSeparator":
-          return path21.sep;
+          return path22.sep;
         case "command:SpecifyProgramArgs":
           if (context.askedArgs === void 0) throw new Error(`${config.name}: ${whole} was not answered`);
           return context.askedArgs;
@@ -6287,7 +6342,7 @@ function resolveLaunch(config, context = {}) {
   if (mainClass && /\.java$/i.test(mainClass)) mainClass = `file:${mainClass}`;
   const fromFile = {};
   if (config.envFile) {
-    const envFile = path21.resolve(config.folder, fill(config.envFile, "envFile"));
+    const envFile = path22.resolve(config.folder, fill(config.envFile, "envFile"));
     try {
       Object.assign(fromFile, parseEnvFile((context.readFile ?? ((f) => readFileSync11(f, "utf8")))(envFile)));
     } catch (error) {
@@ -6303,7 +6358,7 @@ function resolveLaunch(config, context = {}) {
     vmArgs: fill(config.vmArgs, "vmArgs") ?? "",
     // The env entries win over the envFile.
     env: { ...fromFile, ...own2 },
-    cwd: cwd ? path21.resolve(config.folder, cwd) : config.folder,
+    cwd: cwd ? path22.resolve(config.folder, cwd) : config.folder,
     stopOnEntry: config.stopOnEntry === true,
     ...config.shortenCommandLine ? { shortenCommandLine: config.shortenCommandLine } : {},
     ...config.encoding ? { encoding: config.encoding } : {},
@@ -6421,13 +6476,13 @@ function sessionKey(input, context) {
 }
 function activate(orca) {
   const log = (line) => orca.log(line);
-  const localeFile = path22.join(stateRoot(), "state", "locale");
+  const localeFile = path23.join(stateRoot(), "state", "locale");
   try {
     setLocale(readFileSync12(localeFile, "utf8"));
   } catch {
   }
   const panelHub = /* @__PURE__ */ new Map();
-  const trust = new TrustStore(path22.join(stateRoot(), "state", "trust.json"));
+  const trust = new TrustStore(path23.join(stateRoot(), "state", "trust.json"));
   const trusted = (root) => trust.get(root) === "trusted";
   const askedTrust = /* @__PURE__ */ new Set();
   const runners = /* @__PURE__ */ new Map();
@@ -6480,7 +6535,7 @@ function activate(orca) {
       await hub.close();
       if (!clean) return;
       const dir = dataDir(await getBase(), hub.root);
-      await rm4(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      await rm5(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
       log(`[worker] deleted ${dir}`);
     })();
     closing.set(key2, done);
@@ -6575,14 +6630,14 @@ function activate(orca) {
     scheduleStatusBar();
     return hub;
   }
-  const capabilitiesFile = () => path22.join(agentDir(stateRoot()), "client-capabilities.json");
+  const capabilitiesFile = () => path23.join(agentDir(stateRoot()), "client-capabilities.json");
   let rememberedCapabilities = null;
   function rememberCapabilities(capabilities) {
     const text = JSON.stringify(capabilities ?? {});
-    if (text === rememberedCapabilities && existsSync16(capabilitiesFile())) return;
+    if (text === rememberedCapabilities && existsSync17(capabilitiesFile())) return;
     rememberedCapabilities = text;
     try {
-      mkdirSync6(path22.dirname(capabilitiesFile()), { recursive: true });
+      mkdirSync6(path23.dirname(capabilitiesFile()), { recursive: true });
       writeFileSync5(capabilitiesFile(), text);
     } catch (error) {
       log(`[worker] cannot keep the editor's capabilities: ${error.message}`);
@@ -6612,11 +6667,11 @@ function activate(orca) {
     const real2 = await realpath4(fileOrDir).catch(() => fileOrDir);
     const workspace = (await workspaces()).filter((w) => samePath(w.path, real2) || inside(w.path, real2)).sort((a, b) => b.path.length - a.path.length)[0];
     if (!workspace) return null;
-    const isDir = await stat2(real2).then(
+    const isDir = await stat3(real2).then(
       (s) => s.isDirectory(),
       () => false
     );
-    return projectRoot(isDir ? path22.join(real2, "_") : real2, workspace.path);
+    return projectRoot(isDir ? path23.join(real2, "_") : real2, workspace.path);
   }
   function agentHub(root) {
     const hub = hubFor(root);
@@ -6655,11 +6710,32 @@ function activate(orca) {
     }
   }, 6e4);
   sweep.unref?.();
+  const pruneData = async () => {
+    try {
+      const dataRoot = path23.join(stateRoot(), "data");
+      const inUse = (dir) => {
+        const roots = [...[...hubs.values()].map((hub) => hub.root), ...closing.keys()];
+        return roots.some((root) => [true, false].some((light) => dataDirFor(dataRoot, root, light).toLowerCase() === dir.toLowerCase()));
+      };
+      for (const hub of hubs.values()) {
+        for (const light of [true, false]) await touchUsed(dataDirFor(dataRoot, hub.root, light), hub.root).catch(() => {
+        });
+      }
+      const deleted = await pruneDataDirs(dataRoot, inUse, log);
+      if (deleted.length) log(`[worker] deleted ${deleted.length} JDT LS workspace(s) of projects that are gone or unused for ${UNUSED_DAYS} days`);
+    } catch (error) {
+      log(`[worker] cleaning JDT LS workspaces failed: ${error?.message ?? error}`);
+    }
+  };
+  const pruneFirst = setTimeout(() => void pruneData(), 3e4);
+  pruneFirst.unref?.();
+  const pruneDaily = setInterval(() => void pruneData(), 24 * 60 * 6e4);
+  pruneDaily.unref?.();
   async function openInOrca(file, range, panel) {
     const workspace = (await workspaces()).filter((w) => inside(w.path, file)).sort((a, b) => b.path.length - a.path.length)[0];
     if (!workspace) return { ok: false, reason: t(M10.notInWorkspace, file) };
     pendingOpens.push({ path: file, range, at: Date.now(), ...panel !== void 0 ? { panel } : {} });
-    await orca.host.call("editor.open", { workspaceId: workspace.id, path: path22.relative(workspace.path, file).split(path22.sep).join("/") });
+    await orca.host.call("editor.open", { workspaceId: workspace.id, path: path23.relative(workspace.path, file).split(path23.sep).join("/") });
     return { ok: true };
   }
   async function fromPendingOpen(text) {
@@ -6668,7 +6744,7 @@ function activate(orca) {
     const wanted = text.replace(/\r\n/g, "\n");
     for (let i = pendingOpens.length - 1; i >= 0; i--) {
       const candidate = pendingOpens[i];
-      const content = await readFile3(candidate.path, "utf8").catch(() => null);
+      const content = await readFile4(candidate.path, "utf8").catch(() => null);
       if (content !== null && content.replace(/\r\n/g, "\n") === wanted) {
         pendingOpens.splice(i, 1);
         return candidate;
@@ -6682,7 +6758,7 @@ function activate(orca) {
     if (typeof locale === "string" && languageOf(locale) !== language()) {
       setLocale(locale);
       try {
-        mkdirSync6(path22.dirname(localeFile), { recursive: true });
+        mkdirSync6(path23.dirname(localeFile), { recursive: true });
         writeFileSync5(localeFile, language());
       } catch {
       }
@@ -6723,20 +6799,20 @@ function activate(orca) {
     panelHub.set(panelId, hub);
     log(`[worker] ${panelId} -> ${file} (project ${root})`);
     const trustState = trust.get(root);
-    const trustKey = path22.resolve(workspace.path).toLowerCase();
+    const trustKey = path23.resolve(workspace.path).toLowerCase();
     const askTrust = trustState === "unknown" && !askedTrust.has(trustKey);
     if (askTrust) askedTrust.add(trustKey);
     return {
       ok: true,
       uri,
       path: file,
-      relative: path22.relative(workspace.path, file),
+      relative: path23.relative(workspace.path, file),
       root,
       trust: trustState,
       askTrust,
       trustFolder: workspace.path,
       reveal,
-      candidates: candidates2.map((c) => path22.relative(workspace.path, c)),
+      candidates: candidates2.map((c) => path23.relative(workspace.path, c)),
       ...panel !== void 0 ? { panel } : {},
       indentation: (() => {
         try {
@@ -6787,7 +6863,7 @@ function activate(orca) {
       if (typeof uri !== "string" || !uri.startsWith("file:")) continue;
       const file = await realpath4(fileURLToPath5(uri)).catch(() => null);
       if (!file || !roots.some((root) => inside(root, file))) continue;
-      const text = await readFile3(file, "utf8").catch(() => null);
+      const text = await readFile4(file, "utf8").catch(() => null);
       if (text === null || (total += text.length) > 8 * 1024 * 1024) continue;
       files.push({ uri, text });
     }
@@ -6850,12 +6926,12 @@ function activate(orca) {
           void openInOrca(file, range).catch((error) => log(`[worker] cannot open ${file}: ${error?.message ?? error}`));
         },
         log,
-        stateFile: path22.join(stateRoot(), "state", `${path22.basename(hub.root).replace(/[^\w.-]/g, "_")}-${id}.json`),
+        stateFile: path23.join(stateRoot(), "state", `${path23.basename(hub.root).replace(/[^\w.-]/g, "_")}-${id}.json`),
         get jacocoAgent() {
-          return hub.testHome ? path22.join(hub.testHome, "jacocoagent.jar") : null;
+          return hub.testHome ? path23.join(hub.testHome, "jacocoagent.jar") : null;
         },
         get testRunnerJar() {
-          return hub.testHome ? path22.join(hub.testHome, "com.microsoft.java.test.runner-jar-with-dependencies.jar") : null;
+          return hub.testHome ? path23.join(hub.testHome, "com.microsoft.java.test.runner-jar-with-dependencies.jar") : null;
         }
       });
       runners.set(hub, runner);
@@ -6886,7 +6962,7 @@ function activate(orca) {
       case "configs": {
         const { configs, errors } = readLaunchConfigs(launchFolders(hub.root));
         return {
-          configs: configs.map((c, index) => ({ index, name: c.name, request: c.request, file: path22.relative(hub.root, c.file) || c.file, mainClass: c.mainClass ?? null, asksArgs: asksForArgs(c), target: c.request === "attach" ? `${c.hostName ?? "localhost"}:${c.port ?? 5005}` : null })),
+          configs: configs.map((c, index) => ({ index, name: c.name, request: c.request, file: path23.relative(hub.root, c.file) || c.file, mainClass: c.mainClass ?? null, asksArgs: asksForArgs(c), target: c.request === "attach" ? `${c.hostName ?? "localhost"}:${c.port ?? 5005}` : null })),
           errors
         };
       }
@@ -6927,18 +7003,18 @@ function activate(orca) {
       case "addLaunchConfig": {
         const mainClass = String(p.mainClass ?? "");
         const projectName = String(p.projectName ?? "");
-        const existing = launchFolders(hub.root).map((folder) => path22.join(folder, LAUNCH_FILE)).find((f) => existsSync16(f));
-        const file = existing ?? path22.join(hub.root, LAUNCH_FILE);
+        const existing = launchFolders(hub.root).map((folder) => path23.join(folder, LAUNCH_FILE)).find((f) => existsSync17(f));
+        const file = existing ?? path23.join(hub.root, LAUNCH_FILE);
         if (existing) {
           const text = readFileSync12(existing, "utf8");
-          const already = readLaunchConfigs([path22.dirname(path22.dirname(existing))]).configs.some((c) => c.mainClass === mainClass);
+          const already = readLaunchConfigs([path23.dirname(path23.dirname(existing))]).configs.some((c) => c.mainClass === mainClass);
           if (!already) {
             const next = addToLaunchFile(text, mainClass, projectName);
             if (next === null) throw new Error(t(M10.launchFileOdd, existing));
             writeFileSync5(existing, next);
           }
         } else {
-          mkdirSync6(path22.dirname(file), { recursive: true });
+          mkdirSync6(path23.dirname(file), { recursive: true });
           writeFileSync5(file, newLaunchFile(mainClass, projectName), { flag: "wx" });
         }
         await openInOrca(file, null);
@@ -6990,7 +7066,7 @@ function activate(orca) {
           goals = moduleGoals(info.tool, goals, p.module);
           if (!validGoals(goals)) throw new Error(t(M10.invalidGoals));
         }
-        const workspace = (await workspaces()).filter((w) => inside(w.path, hub.root) || path22.resolve(w.path) === path22.resolve(hub.root)).sort((a, b) => b.path.length - a.path.length)[0];
+        const workspace = (await workspaces()).filter((w) => inside(w.path, hub.root) || path23.resolve(w.path) === path23.resolve(hub.root)).sort((a, b) => b.path.length - a.path.length)[0];
         if (!workspace) throw new Error(t(M10.notInWorkspace, hub.root));
         const command = buildCommand(info, goals, workspace.path);
         log(`[worker] terminal: ${command}`);
@@ -7047,8 +7123,8 @@ function activate(orca) {
     return { git: true, files: files.map((f) => ({ ...f, uri: pathToFileURL4(f.path).href })), truncated, text: apiChangesText(files) };
   });
   const within = (root, p) => {
-    const relative = path22.relative(root, p);
-    return relative === "" || !relative.startsWith("..") && !path22.isAbsolute(relative);
+    const relative = path23.relative(root, p);
+    return relative === "" || !relative.startsWith("..") && !path23.isAbsolute(relative);
   };
   const queryHost = {
     hubFor: async (fileOrDir) => {
@@ -7087,15 +7163,15 @@ function activate(orca) {
     } else if (!wanted && stopAgentQueries) {
       stopAgentQueries();
       stopAgentQueries = null;
-      rmSync2(path22.join(agentDir(stateRoot()), "endpoint.json"), { force: true });
+      rmSync2(path23.join(agentDir(stateRoot()), "endpoint.json"), { force: true });
     }
   }
   let agentQueriesUpdate = Promise.resolve();
   const scheduleAgentQueries = () => agentQueriesUpdate = agentQueriesUpdate.then(updateAgentQueries, updateAgentQueries);
   void scheduleAgentQueries();
   stopQueries = () => stopAgentQueries?.();
-  const agentScript = () => path22.join(agentDir(stateRoot()), "orca-java.mjs");
-  const agentCommand = () => process.platform === "win32" ? `node "${agentScript().split(path22.sep).join("/")}"` : path22.join(agentDir(stateRoot()), "orca-java");
+  const agentScript = () => path23.join(agentDir(stateRoot()), "orca-java.mjs");
+  const agentCommand = () => process.platform === "win32" ? `node "${agentScript().split(path23.sep).join("/")}"` : path23.join(agentDir(stateRoot()), "orca-java");
   orca.panels.handle("agentQueryInfo", () => ({ enabled: !!stopAgentQueries, command: agentCommand(), script: agentScript(), usage: USAGE }));
   orca.commands.register("copyAgentInstructions", async () => {
     if (!stopAgentQueries) return t(M10.agentQueriesOff);
@@ -7125,13 +7201,13 @@ ${text}`;
       const settings = await exec("java.project.getSettings", [uri, ["org.eclipse.jdt.core.compiler.source", "org.eclipse.jdt.ls.core.vm.location"]]).catch(() => ({})) ?? {};
       const classpath = async (scope) => (await exec("java.project.getClasspaths", [uri, JSON.stringify({ scope })]).catch(() => null))?.classpaths ?? [];
       const [runtime, test] = await Promise.all([classpath("runtime"), classpath("test")]);
-      const name = path22.basename(root);
+      const name = path23.basename(root);
       projects.push({
         name,
         root,
         ...settings["org.eclipse.jdt.core.compiler.source"] ? { javaVersion: settings["org.eclipse.jdt.core.compiler.source"] } : {},
         ...settings["org.eclipse.jdt.ls.core.vm.location"] ? { jdk: settings["org.eclipse.jdt.ls.core.vm.location"], ...readJdk(settings["org.eclipse.jdt.ls.core.vm.location"])?.major ? { jdkMajor: readJdk(settings["org.eclipse.jdt.ls.core.vm.location"]).major } : {} } : {},
-        sourceFolders: sources.filter((s) => samePath(path22.dirname(s.path), root) || inside(root, s.path)).filter((s) => projectUris.every((other) => other === uri || !inside(toPath(other), s.path) || toPath(other).length <= root.length)).map((s) => ({ path: s.path, uri: hub.tabUri(pathToFileURL4(s.path).href), display: path22.relative(root, s.path).split(path22.sep).join("/") || s.displayPath, test: isTestFolder(path22.relative(root, s.path)), packages: packagesIn(s.path, budget) })),
+        sourceFolders: sources.filter((s) => samePath(path23.dirname(s.path), root) || inside(root, s.path)).filter((s) => projectUris.every((other) => other === uri || !inside(toPath(other), s.path) || toPath(other).length <= root.length)).map((s) => ({ path: s.path, uri: hub.tabUri(pathToFileURL4(s.path).href), display: path23.relative(root, s.path).split(path23.sep).join("/") || s.displayPath, test: isTestFolder(path23.relative(root, s.path)), packages: packagesIn(s.path, budget) })),
         libraries: librariesOf(runtime, test)
       });
     }
@@ -7147,7 +7223,7 @@ ${text}`;
     const goals = whyGoals(info.tool, { group: typeof p.group === "string" ? p.group : void 0, name: String(p.name ?? "") });
     if (!validGoals(goals)) throw new Error(t(M10.invalidGoals));
     if (p.preview === true) return { command: `${info.tool === "maven" ? info.wrapper ? "mvnw" : "mvn" : info.wrapper ? "gradlew" : "gradle"} ${goals}` };
-    const workspace = (await workspaces()).filter((w) => inside(w.path, hub.root) || path22.resolve(w.path) === path22.resolve(hub.root)).sort((a, b) => b.path.length - a.path.length)[0];
+    const workspace = (await workspaces()).filter((w) => inside(w.path, hub.root) || path23.resolve(w.path) === path23.resolve(hub.root)).sort((a, b) => b.path.length - a.path.length)[0];
     if (!workspace) throw new Error(t(M10.notInWorkspace, hub.root));
     const command = buildCommand(info, goals, workspace.path);
     await orca.host.call("terminal.create", { workspaceId: workspace.id, title: goals.slice(0, 60), command });
@@ -7299,7 +7375,7 @@ ${text}`;
       const found = frameworksOf(librariesOf(runtime, test));
       let name = uri;
       try {
-        name = path22.basename(fileURLToPath5(uri));
+        name = path23.basename(fileURLToPath5(uri));
       } catch {
       }
       if (found.length) lines2.push(t(M10.frameworks, name, found.join(", ")));
@@ -7334,13 +7410,13 @@ ${text}`;
   orca.hooks.on("editor.save.before", async (event, next) => {
     if (!/\.java$/i.test(event.path)) return;
     const real2 = (p) => realpath4(p).catch(() => p);
-    const absolute = path22.isAbsolute(event.path) ? await real2(event.path) : null;
+    const absolute = path23.isAbsolute(event.path) ? await real2(event.path) : null;
     let workspace;
     try {
       workspace = saveWorkspace(await workspaces(), absolute ? { ...event, path: absolute } : event);
     } catch {
     }
-    const file = absolute ?? (workspace ? await real2(path22.resolve(workspace.path, event.path)) : null);
+    const file = absolute ?? (workspace ? await real2(path23.resolve(workspace.path, event.path)) : null);
     if (!file) return;
     const hub = [...hubs.values()].find((h) => inside(h.root, file));
     if (!hub) return;
@@ -7355,7 +7431,7 @@ ${text}`;
     return next({ ...event, text });
   });
   function saveWorkspace(all, event) {
-    if (path22.isAbsolute(event.path)) return all.filter((w) => inside(w.path, event.path)).sort((a, b) => b.path.length - a.path.length)[0];
+    if (path23.isAbsolute(event.path)) return all.filter((w) => inside(w.path, event.path)).sort((a, b) => b.path.length - a.path.length)[0];
     const same = (a, b) => {
       const real2 = (p) => {
         try {
@@ -7364,10 +7440,10 @@ ${text}`;
           return p;
         }
       };
-      return path22.resolve(real2(a)).toLowerCase() === path22.resolve(real2(b)).toLowerCase();
+      return path23.resolve(real2(a)).toLowerCase() === path23.resolve(real2(b)).toLowerCase();
     };
     const suffix = event.workspaceId?.includes("::") ? event.workspaceId.slice(event.workspaceId.indexOf("::") + 2) : null;
-    return all.find((w) => w.id === event.workspaceId) ?? (suffix ? all.find((w) => same(w.path, suffix)) : void 0) ?? (suffix && path22.isAbsolute(suffix) ? { id: event.workspaceId ?? "", path: suffix } : void 0) ?? all.find((w) => existsSync16(path22.resolve(w.path, event.path)));
+    return all.find((w) => w.id === event.workspaceId) ?? (suffix ? all.find((w) => same(w.path, suffix)) : void 0) ?? (suffix && path23.isAbsolute(suffix) ? { id: event.workspaceId ?? "", path: suffix } : void 0) ?? all.find((w) => existsSync17(path23.resolve(w.path, event.path)));
   }
   async function javaSaveActions(hub, event, started) {
     const settings = await orca.settings.get();
@@ -7406,14 +7482,14 @@ ${text}`;
   orca.panels.handle("newFile", async (input) => {
     const { path: target, text } = input ?? {};
     if (typeof target !== "string" || typeof text !== "string" || !/\.java$/i.test(target)) return { ok: false };
-    const file = path22.resolve(target);
+    const file = path23.resolve(target);
     if (!(await workspaces()).some((w) => inside(w.path, file))) return { ok: false, reason: t(M10.notInWorkspace, file) };
-    if (existsSync16(file)) return { ok: false, reason: t(M10.fileExists, file) };
-    mkdirSync6(path22.dirname(file), { recursive: true });
+    if (existsSync17(file)) return { ok: false, reason: t(M10.fileExists, file) };
+    mkdirSync6(path23.dirname(file), { recursive: true });
     writeFileSync5(file, text, { flag: "wx" });
     return openInOrca(file, { start: { line: 2, character: 0 }, end: { line: 2, character: 0 } });
   });
-  const views = new ViewStates(path22.join(stateRoot(), "state", "views.json"));
+  const views = new ViewStates(path23.join(stateRoot(), "state", "views.json"));
   flushViews = () => views.flush();
   orca.panels.handle("viewState", (input) => {
     const { file, state } = input ?? {};

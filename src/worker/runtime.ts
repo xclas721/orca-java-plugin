@@ -411,9 +411,13 @@ const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 
 /** The JDT LS workspace (index, build state) of one project root. */
 export function dataDir(runtime: BaseRuntime, root: string): string {
+  return dataDirFor(runtime.dataRoot, root, runtime.lightweight)
+}
+
+/** The same, from the data folder: the syntax server keeps its own workspace, the two never open the same one. */
+export function dataDirFor(dataRoot: string, root: string, lightweight: boolean): string {
   const id = hash(root.toLowerCase()).slice(0, 16)
-  // The syntax server keeps its own workspace: the two never open the same one.
-  return path.join(runtime.dataRoot, `${path.basename(root).replace(/[^\w.-]/g, '_')}-${id}${runtime.lightweight ? '-ss' : ''}`)
+  return path.join(dataRoot, `${path.basename(root).replace(/[^\w.-]/g, '_')}-${id}${lightweight ? '-ss' : ''}`)
 }
 
 /** JVM arguments matching JDT LS's own bin/jdtls.py, plus Lombok. */

@@ -97,6 +97,9 @@ Ctrl+K 組合鍵也因此不能用）、Ctrl+L、Ctrl+P、Ctrl+N、Ctrl+B、Ctrl
 - 每個下載都比對釘死的大小與 SHA-256，不符就拒用；先解壓到暫存資料夾，完整檢查後才改名就位。
 - 放在 `%LOCALAPPDATA%\orca-java\runtime`（macOS `~/Library/Caches/orca-java`，Linux `~/.cache/orca-java`）。
   多個 Orca 視窗同時啟動時用鎖資料夾協調，只下載一次；兩週沒用到的舊版本自動清掉。
+- 每個專案資料夾（每個 worktree 各算一個）的 JDT LS 工作區（索引、建置狀態）放在同一層的 `data\`，裡面的 `orca-java.json` 記著它屬於哪個資料夾、上次什麼時候啟動
+  （`src/worker/dataDirs.ts`）。worker 啟動 30 秒後和之後每天清一次：專案資料夾已經不在（例如刪掉的 worktree）或 30 天沒啟動的就刪掉，正在跑的不動；
+  舊版留下、沒有記錄的，看它最後寫日誌的時間。這些都是快取，專案回來時重新匯入就好。
 - 平台：Windows x64/arm64、macOS x64/arm64、Linux x64/arm64（glibc）。
   其他平台（例如 Alpine）會改用電腦上找到的 JDK 21+，或插件設定指定的 Java。
 - 公司網路：插件設定 **Download proxy**（沒填就用 `HTTPS_PROXY`，Windows 再看系統 Proxy）。
@@ -123,7 +126,7 @@ Orca 給插件的環境變數是精簡過的（沒有 `JAVA_HOME`、`ProgramFile
 （目前 1.18.24，用 `--lombok-matrix` 實測過）舊、或還沒下載到快取時，改用內建版本。**Lombok jar** 設定可以強制指定或填 `off`。
 大綱、麵包屑和快速大綱也列出 Lombok 產生的成員（getter／setter、建構子、`toString`、`builder()`、`log`…，後面標著來源的 annotation）：
 Lombok 改的是編譯器的 AST，JDT LS 的大綱看不到，所以由 `src/worker/lombokOutline.ts` 照 annotation 推算。
-不讀 `lombok.config`（例如整個專案的 accessor prefix）。
+agent 問的 outline 也一樣，檔案沒開在分頁裡時就讀磁碟上的內容。不讀 `lombok.config`（例如整個專案的 accessor prefix）。
 
 改設定會立刻生效：影響啟動方式的（Java、JDT LS、Lombok、記憶體）會自動重啟語言伺服器，
 其他的（例如專案 JDK）直接送 `workspace/didChangeConfiguration`。

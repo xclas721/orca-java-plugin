@@ -9,6 +9,7 @@ import { addLombokMembers } from './lombokOutline'
 import { dataDir, describeRuntime, javaSettings, launchKey, serverArgs, settingAt, type Runtime } from './runtime'
 import { messages, t } from '../i18n'
 import { NEEDS_IMPORT } from './agentQuery'
+import { markUsed } from './dataDirs'
 
 /** For agents: what a lightweight (syntax-only) server answers and what it cannot. */
 const LIGHTWEIGHT_ANSWERS = 'it answers definition, hover and outline only, with no compile errors, references, callers, implementations, type hierarchy or symbol search.'
@@ -615,6 +616,8 @@ export class Hub {
       await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((error) => this.log(`[hub] could not clear ${dir}: ${error}`))
       if (this.closed) return
     }
+    await markUsed(dataDir(runtime, this.root), this.root).catch((error) => this.log(`[hub] could not mark ${this.root}'s workspace as used: ${error}`))
+    if (this.closed) return
     this.log(`[hub] starting JDT LS for ${this.root}: ${describeRuntime(runtime, this.root).slice(1, 4).join(' | ')}`)
     this.setStatus({ text: t(M.starting), state: 'starting' })
     const proc = new JdtlsProcess(runtime.java, args, this.root, this.log)
@@ -1082,14 +1085,15 @@ export class Hub {
   async query(method: string, params: unknown, timeoutMs = 20_000): Promise<any> {
     const result = await this.request(method, params, timeoutMs)
     this.rewriteUris(result, (uri) => this.clientUri(uri), true)
-    if (method === 'textDocument/documentSymbol') this.withLombok((params as any)?.textDocument?.uri, result)
+    if (method === 'textDocument/documentSymbol') await this.withLombok((params as any)?.textDocument?.uri, result)
     return result
   }
 
-  /** Adds the members Lombok generates to an open file's outline (src/worker/lombokOutline.ts). */
-  private withLombok(uri: unknown, symbols: unknown): void {
-    const text = typeof uri === 'string' ? this.docs.get(uriKey(uri))?.text : undefined
-    if (!text || !Array.isArray(symbols) || !symbols.length || !('selectionRange' in symbols[0])) return
+  /** Adds the members Lombok generates to a file's outline: an open tab's text, else the file on disk (src/worker/lombokOutline.ts). */
+  private async withLombok(uri: unknown, symbols: unknown): Promise<void> {
+    if (typeof uri !== 'string' || !Array.isArray(symbols) || !symbols.length || !('selectionRange' in symbols[0])) return
+    const text = this.docs.get(uriKey(uri))?.text ?? (uri.startsWith('file:') ? await Promise.resolve().then(() => readFile(fileURLToPath(uri), 'utf8')).catch(() => null) : null)
+    if (!text) return
     try {
       addLombokMembers(symbols, text)
     } catch (error) {

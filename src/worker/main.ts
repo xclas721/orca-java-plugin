@@ -7,7 +7,8 @@ import { DEBUG, type AttachInput, type AttachOutput, type LspMessage, type OpenI
 import { identify, inside, projectRoot, samePath } from './files'
 import { detectJdks, readJdk } from './jdks'
 import { DEFAULT_CLIENT_CAPABILITIES, Hub, type PollResult } from './hub'
-import { dataDir, forProject, launchKey, resolveBase, type BaseRuntime, type Settings } from './runtime'
+import { dataDir, dataDirFor, forProject, launchKey, resolveBase, type BaseRuntime, type Settings } from './runtime'
+import { pruneDataDirs, touchUsed, UNUSED_DAYS } from './dataDirs'
 import { createHash } from 'node:crypto'
 import { ensure, fetchJson, stateRoot } from './provision'
 import { adoptiumPlatform, adoptiumUrl, componentFromAdoptium } from './jdkDownload'
@@ -401,6 +402,28 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   }, 60_000)
   sweep.unref?.()
+
+  // Delete the JDT LS workspaces of projects that are gone (a removed worktree) or long unused.
+  const pruneData = async () => {
+    try {
+      const dataRoot = path.join(stateRoot(), 'data')
+      const inUse = (dir: string) => {
+        const roots = [...[...hubs.values()].map((hub) => hub.root), ...closing.keys()]
+        return roots.some((root) => [true, false].some((light) => dataDirFor(dataRoot, root, light).toLowerCase() === dir.toLowerCase()))
+      }
+      for (const hub of hubs.values()) {
+        for (const light of [true, false]) await touchUsed(dataDirFor(dataRoot, hub.root, light), hub.root).catch(() => {})
+      }
+      const deleted = await pruneDataDirs(dataRoot, inUse, log)
+      if (deleted.length) log(`[worker] deleted ${deleted.length} JDT LS workspace(s) of projects that are gone or unused for ${UNUSED_DAYS} days`)
+    } catch (error) {
+      log(`[worker] cleaning JDT LS workspaces failed: ${(error as Error)?.message ?? error}`)
+    }
+  }
+  const pruneFirst = setTimeout(() => void pruneData(), 30_000)
+  pruneFirst.unref?.()
+  const pruneDaily = setInterval(() => void pruneData(), 24 * 60 * 60_000)
+  pruneDaily.unref?.()
 
   /** Opens `file` in an Orca tab; the tab that attaches to it next moves its cursor to `range`. */
   async function openInOrca(file: string, range: Range | null, panel?: unknown): Promise<OpenOutput> {
