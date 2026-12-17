@@ -2512,7 +2512,7 @@ function pickCharacter(text, column, name) {
   throw new QueryError(`Nothing to ask about on that line; add :<name> or :<column>`);
 }
 function libraryName(uri) {
-  const m = /^jdt:\/\/contents\/[^/]+\/([^/]+)\/([^?]+?)\.class/.exec(decodeURIComponent(uri));
+  const m = /^jdt:\/\/contents\/[^/]+\/([^/]+)\/([^?/]+?)\.(?:class|java)\?/.exec(decodeURIComponent(uri));
   return m ? `${m[1]}.${m[2]} (library)` : null;
 }
 var Printer = class {

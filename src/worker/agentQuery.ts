@@ -105,7 +105,8 @@ export function pickCharacter(text: string, column: number | null, name: string 
 
 /** A library class URI (jdt://contents/…/java.util/List.class?…) as `java.util.List (library)`. */
 function libraryName(uri: string): string | null {
-  const m = /^jdt:\/\/contents\/[^/]+\/([^/]+)\/([^?]+?)\.class/.exec(decodeURIComponent(uri))
+  // …/java.util/List.class?… from a jar; …/java.lang/Object.java?… with the JDK's sources attached.
+  const m = /^jdt:\/\/contents\/[^/]+\/([^/]+)\/([^?/]+?)\.(?:class|java)\?/.exec(decodeURIComponent(uri))
   return m ? `${m[1]}.${m[2]} (library)` : null
 }
 

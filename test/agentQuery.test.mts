@@ -61,6 +61,7 @@ try {
       if (method === 'textDocument/hover') return { contents: [{ language: 'java', value: 'String demo.Greeter.greet(String name)' }, 'Says hello.'] }
       if (method === 'textDocument/prepareTypeHierarchy') return [{ name: 'Greeter', detail: 'demo', kind: 5, uri, selectionRange: { start: { line: 2, character: 13 } } }]
       if (method === 'typeHierarchy/subtypes') return [{ name: 'LoudGreeter', detail: 'demo', kind: 5, uri, selectionRange: { start: { line: 2, character: 13 } } }]
+      if (method === 'typeHierarchy/supertypes') return [{ name: 'Object', detail: 'java.lang', kind: 5, uri: 'jdt://contents/java.base/java.lang/Object.java?=sample-maven/C:%5C/jdk-17%5C/lib%5C/jrt-fs.jar%60java.base=/maven.pomderived=/true=/%3Cjava.lang(Object.class', selectionRange: { start: { line: 0, character: 0 } } }]
       return null
     },
   }
@@ -74,6 +75,7 @@ try {
   eq(await answer(host, cwd, ['hover', 'src/demo/Greeter.java:4:greet']), 'String demo.Greeter.greet(String name)\n\nSays hello.', 'hover')
   eq(await answer(host, cwd, ['subtypes', 'src/demo/Greeter.java:3:Greeter']), '1 direct subtype(s) of Greeter (demo):\nclass demo.LoudGreeter  src/demo/Greeter.java:3:14  public class Greeter {', 'subtypes')
   eq(asked.at(-1)!.method, 'typeHierarchy/subtypes', 'subtypes: asked with the prepared item')
+  eq(await answer(host, cwd, ['supertypes', 'src/demo/Greeter.java:3:Greeter']), '1 direct supertype(s) of Greeter (demo):\nclass java.lang.Object  java.lang.Object (library)', 'supertypes: a JDK class with sources attached, by name')
   eq(await answer(host, cwd, ['problems', 'src']), 'Java problems in src (1 error, 0 warnings):\nsrc/demo/Greeter.java:5:5: error: Type mismatch [16777233]\n    return "Hi " + name;', 'problems in a folder')
   eq(await answer(host, cwd, ['problems', 'other']), 'No Java problems in other.', 'problems elsewhere: none')
   eq((await answer(host, cwd, ['problems', '--errors', 'src'])).split('\n')[0], 'Java problems in src (1 error, 0 warnings):', 'problems --errors: errors only')
